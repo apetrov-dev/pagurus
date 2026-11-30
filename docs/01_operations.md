@@ -19,6 +19,14 @@ is refused.
   that member (`incus storage volume create <pool> <vol> --project <p> --target <m>`). An
   existing volume is left alone, and a missing pool is refused.
 
+### Enforcing the pin
+
+Incus applies `restricted.cluster.groups` only when the project has `restricted=true`, which also forbids
+many devices. To enforce just the placement, set a cluster `instances.placement.scriptlet` that reads the
+project's `restricted.cluster.groups`, targets a candidate in it and `fail()`s otherwise. An agent whose
+project has neither is not eligible. A restricted client cannot read the cluster config, so its check needs
+`restricted=true`.
+
 ## Reaching Incus
 
 pagurus talks to Incus through its Go client (`github.com/lxc/incus/v7/client`), not by running

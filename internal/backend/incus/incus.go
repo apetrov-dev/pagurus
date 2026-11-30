@@ -186,7 +186,9 @@ func (d *Driver) Identity(ctx context.Context) (member, arch string, err error) 
 }
 
 // CheckProject verifies project(member) is pinned to exactly member: a
-// restricted.cluster.groups whose groups contain member and nobody else.
+// restricted.cluster.groups whose groups contain member and nobody else, and
+// something that enforces it. Incus ignores the key unless restricted=true, or
+// a cluster placement scriptlet applies it.
 // Without that pin, `incus-compose up` could place the workload on another
 // member and the per-member fencing below would fence the wrong host.
 func (d *Driver) CheckProject(ctx context.Context, member string) error {
@@ -198,6 +200,15 @@ func (d *Driver) CheckProject(ctx context.Context, member string) error {
 	groups := strings.Split(cfg["restricted.cluster.groups"], ",")
 	if len(groups) == 0 || groups[0] == "" {
 		return fmt.Errorf("project %s: restricted.cluster.groups is unset; it must pin the project to %s", p, member)
+	}
+	if cfg["restricted"] != "true" {
+		srv, err := d.o.API.ServerConfig(ctx)
+		if err != nil {
+			return fmt.Errorf("project %s: server config: %w", p, err)
+		}
+		if !strings.Contains(srv["instances.placement.scriptlet"], "restricted.cluster.groups") {
+			return fmt.Errorf("project %s: its pin is not enforced: set restricted=true, or an instances.placement.scriptlet that applies restricted.cluster.groups", p)
+		}
 	}
 	for _, g := range groups {
 		members, err := d.o.API.ClusterGroupMembers(ctx, strings.TrimSpace(g))

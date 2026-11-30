@@ -35,6 +35,18 @@ func TestCheckProject(t *testing.T) {
 	if err := d.CheckProject(ctx, "asus"); err != nil {
 		t.Fatalf("pinned project refused: %v", err)
 	}
+	// A group nothing enforces: `up` would place anywhere.
+	enforced := api.ServerCfg
+	api.ServerCfg = nil
+	if err := d.CheckProject(ctx, "asus"); err == nil || !strings.Contains(err.Error(), "not enforced") {
+		t.Fatalf("unenforced pin: %v", err)
+	}
+	api.Projects["p-asus"]["restricted"] = "true"
+	if err := d.CheckProject(ctx, "asus"); err != nil {
+		t.Fatalf("restricted project refused: %v", err)
+	}
+	delete(api.Projects["p-asus"], "restricted")
+	api.ServerCfg = enforced
 	// Pinned to a group with two members: the per-member fence would be wrong.
 	api.Groups["host-asus"] = []string{"asus", "dell"}
 	if err := d.CheckProject(ctx, "asus"); err == nil || !strings.Contains(err.Error(), "want exactly") {

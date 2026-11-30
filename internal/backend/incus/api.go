@@ -23,6 +23,8 @@ type API interface {
 	// ServerVersion is the Incus server's version (e.g. "7.5.1").
 	ServerVersion(ctx context.Context) (string, error)
 	ProjectConfig(ctx context.Context, project string) (map[string]string, error)
+	// ServerConfig is the cluster's configuration; empty for a restricted client.
+	ServerConfig(ctx context.Context) (map[string]string, error)
 	ClusterGroupMembers(ctx context.Context, group string) ([]string, error)
 	// MemberStatus is the cluster member's status ("Online", "Offline", ...).
 	MemberStatus(ctx context.Context, member string) (string, error)
@@ -178,6 +180,18 @@ func (c *Client) ProjectConfig(ctx context.Context, project string) (map[string]
 		return nil, err
 	}
 	return p.Config, nil
+}
+
+func (c *Client) ServerConfig(ctx context.Context) (map[string]string, error) {
+	s, err := c.server(ctx)
+	if err != nil {
+		return nil, err
+	}
+	srv, _, err := s.GetServer()
+	if err != nil {
+		return nil, err
+	}
+	return srv.Config, nil
 }
 
 func (c *Client) ClusterGroupMembers(ctx context.Context, group string) ([]string, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -24,6 +25,7 @@ type FakeIncus struct {
 	Members    map[string]string            // member -> status ("Online", ...)
 	Groups     map[string][]string          // cluster group -> members
 	Projects   map[string]map[string]string // project -> config
+	ServerCfg  map[string]string            // the cluster's config
 	Insts      map[string][]incus.Instance  // project -> instances
 	Addrs      map[string]map[string][]incus.Address
 	// Pools that exist; Vols holds custom volumes by "<project>/<pool>/<member>/<volume>",
@@ -60,7 +62,9 @@ type FakeIncus struct {
 func NewFakeIncus(members ...string) *FakeIncus {
 	f := &FakeIncus{ServerName: members[0], Archs: []string{"x86_64"}, Members: map[string]string{}, Groups: map[string][]string{},
 		Projects: map[string]map[string]string{}, Insts: map[string][]incus.Instance{}, Addrs: map[string]map[string][]incus.Address{},
-		Pools: map[string]bool{"default": true}, Vols: map[string][]string{}, InstSnaps: map[string][]string{}}
+		Pools: map[string]bool{"default": true}, Vols: map[string][]string{}, InstSnaps: map[string][]string{},
+		// Pins are enforced unless a test says otherwise.
+		ServerCfg: map[string]string{"instances.placement.scriptlet": "# applies restricted.cluster.groups"}}
 	for _, m := range members {
 		f.Members[m] = "Online"
 		f.Groups["host-"+m] = []string{m}
@@ -138,6 +142,15 @@ func (f *FakeIncus) ServerVersion(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return "7.5.1", nil
+}
+
+func (f *FakeIncus) ServerConfig(ctx context.Context) (map[string]string, error) {
+	if err := f.gate(ctx); err != nil {
+		return nil, err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return maps.Clone(f.ServerCfg), nil
 }
 
 func (f *FakeIncus) ProjectConfig(ctx context.Context, project string) (map[string]string, error) {

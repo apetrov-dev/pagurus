@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.1.11
+
+- A member is eligible only if its project's pin is enforced: `restricted=true` on the project, or a
+  cluster `instances.placement.scriptlet` that applies `restricted.cluster.groups`. Incus ignores the
+  group otherwise, and `incus-compose up` placed a workload on another member (2026-11-30). **Set one of
+  the two before upgrading**, or no member campaigns.
+
 ## v0.1.10
 
 - A host starts two workloads at a time, not one (`start.lock`, `start.lock.1`). Needs Incus with
