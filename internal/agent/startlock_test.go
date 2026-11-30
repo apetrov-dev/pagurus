@@ -8,12 +8,12 @@ import (
 	"time"
 )
 
-// Two holders never overlap; a waiter gives up when its context ends.
+// At most startSlots hold at once; a waiter gives up when its context ends.
 func TestHostStartLock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "start.lock")
 	var in, maxIn atomic.Int32
 	done := make(chan struct{})
-	for i := 0; i < 3; i++ {
+	for i := 0; i < startSlots+2; i++ {
 		go func() {
 			defer func() { done <- struct{}{} }()
 			release, _, err := hostStartLock(context.Background(), path, 0)
@@ -22,30 +22,25 @@ func TestHostStartLock(t *testing.T) {
 				return
 			}
 			n := in.Add(1)
-			if n > maxIn.Load() {
-				maxIn.Store(n)
+			for m := maxIn.Load(); n > m && !maxIn.CompareAndSwap(m, n); m = maxIn.Load() {
 			}
 			time.Sleep(150 * time.Millisecond)
 			in.Add(-1)
 			release()
 		}()
 	}
-	for i := 0; i < 3; i++ {
+	for i := 0; i < startSlots+2; i++ {
 		<-done
 	}
-	if maxIn.Load() != 1 {
-		t.Fatalf("%d holders at once, want 1", maxIn.Load())
+	if maxIn.Load() != startSlots {
+		t.Fatalf("%d holders at once, want %d", maxIn.Load(), startSlots)
 	}
 
-	release, _, err := hostStartLock(context.Background(), path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer release()
+	defer holdSlots(t, path, startSlots)[0]()
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	if _, waited, err := hostStartLock(ctx, path, 0); err == nil || waited < 250*time.Millisecond {
-		t.Fatalf("second taker: err %v after %s, want a context error after ~300ms", err, waited)
+		t.Fatalf("taker with no free slot: err %v after %s, want a context error after ~300ms", err, waited)
 	}
 	if r, _, err := hostStartLock(context.Background(), "", 0); err != nil {
 		t.Fatal(err)
@@ -58,10 +53,7 @@ func TestHostStartLock(t *testing.T) {
 // lock first when the holder releases (mqtt-ha behind five services, 2026-10-20).
 func TestStartLockPriorityGoesFirst(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "start.lock")
-	hold, _, err := hostStartLock(context.Background(), path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hold := holdSlots(t, path, startSlots)[0]
 	order := make(chan string, 2)
 	take := func(name string, prio int) {
 		release, _, err := hostStartLock(context.Background(), path, prio)
@@ -89,10 +81,7 @@ func TestStartLockPriorityGoesFirst(t *testing.T) {
 // Higher levels go first, whatever order they start waiting in.
 func TestStartLockLevelsGoHighestFirst(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "start.lock")
-	hold, _, err := hostStartLock(context.Background(), path, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
+	hold := holdSlots(t, path, startSlots)[0]
 	order := make(chan int, 4)
 	for _, l := range []int{0, 1, 3, 2} { // lowest waits first
 		go func() {
@@ -113,4 +102,35 @@ func TestStartLockLevelsGoHighestFirst(t *testing.T) {
 			t.Fatalf("level %d got the lock, want %d", got, want)
 		}
 	}
+}
+
+// A higher level that has its slot no longer keeps lower ones out of the rest.
+func TestStartLockPriorityLeavesOtherSlot(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "start.lock")
+	high, _, err := hostStartLock(context.Background(), path, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer high()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	low, _, err := hostStartLock(ctx, path, 0)
+	if err != nil {
+		t.Fatalf("level 0 beside a starting level 3: %v", err)
+	}
+	low()
+}
+
+// holdSlots takes n slots at level 0 and returns their release funcs.
+func holdSlots(t *testing.T, path string, n int) []func() {
+	t.Helper()
+	var held []func()
+	for range n {
+		release, _, err := hostStartLock(context.Background(), path, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, release)
+	}
+	return held
 }

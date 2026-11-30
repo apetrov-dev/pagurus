@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.1.10
+
+- A host starts two workloads at a time, not one (`start.lock`, `start.lock.1`). Needs Incus with
+  lxc/incus#4387 (7.7) on every member, which serialises the bridge setup that concurrent starts collided
+  in. A `start_priority` service now holds back lower levels only until it has its slot.
+
 ## v0.1.9
 
 - `health.max_restarts` counts the in-place restarts within the new `health.restart_window` (default 10m),

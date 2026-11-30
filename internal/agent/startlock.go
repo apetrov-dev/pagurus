@@ -11,12 +11,17 @@ import (
 	"github.com/apetrov-dev/pagurus/internal/config"
 )
 
-// hostStartLock takes the host-wide start lock at path: the agents of
-// different services on one host start their workloads one at a time. A
-// deploy restarts every agent on a host at once, and six concurrent `up`s each
+// startSlots is how many workloads one host starts at once.
+const startSlots = 2
+
+// hostStartLock takes one of the host-wide start slots at path: the agents of
+// different services on one host start at most startSlots workloads at a time.
+// A deploy restarts every agent on a host at once, and six concurrent `up`s each
 // made every peer's incusd restart its dnsmasq for the new DNS records; the
 // restarts collided ("Address already in use") and an `up` stalled ~2 min
-// (2026-10-18: a stack down 113 s, a deploy rolled back twice). It waits
+// (2026-10-18: a stack down 113 s, a deploy rolled back twice). Incus 7.7
+// serialises those restarts (lxc/incus#4387), so two may start; more would
+// only queue there. It waits
 // until ctx ends; the returned func releases it (the kernel does too if the
 // agent dies). An empty path is no lock (tests).
 func hostStartLock(ctx context.Context, path string, level int) (release func(), waited time.Duration, err error) {
@@ -25,13 +30,13 @@ func hostStartLock(ctx context.Context, path string, level int) (release func(),
 	}
 	// Priority levels (config start_priority, higher first, as Incus's
 	// boot.autostart.priority): a service at level L > 0 holds prioPath(L)
-	// while it waits and starts, so one service per level is in line at a
+	// while it waits for a slot, so one service per level is in line at a
 	// time, and a service yields while any level above its own is held.
 	// Without it mqtt-ha waited 32 s behind five services after a deploy
 	// (2026-10-20), MQTT down ~45 s instead of ~12 s. With one level the rest
 	// started in no particular order after a host-wide fence, the last of 14
-	// after ~2 min (2026-11-11). At worst a service now waits for the one
-	// start already running.
+	// after ~2 min (2026-11-11). At worst a service now waits for one of the
+	// starts already running.
 	var files []*os.File
 	closeAll := func() {
 		for _, f := range files {
@@ -45,10 +50,16 @@ func hostStartLock(ctx context.Context, path string, level int) (release func(),
 		}
 		return f, err
 	}
-	f, err := open(path)
-	if err != nil {
-		return nil, 0, err
+	var slots []*os.File
+	for i := range startSlots {
+		f, err := open(slotPath(path, i))
+		if err != nil {
+			closeAll()
+			return nil, 0, err
+		}
+		slots = append(slots, f)
 	}
+	var own *os.File     // this level's place in line
 	var above []*os.File // the levels this one yields to
 	for l := level + 1; l <= config.MaxStartPriority; l++ {
 		p, err := open(prioPath(path, l))
@@ -60,7 +71,7 @@ func hostStartLock(ctx context.Context, path string, level int) (release func(),
 	}
 	t0 := time.Now()
 	if level > 0 {
-		own, err := open(prioPath(path, level))
+		own, err = open(prioPath(path, level))
 		if err != nil {
 			closeAll()
 			return nil, 0, err
@@ -92,16 +103,22 @@ func hostStartLock(ctx context.Context, path string, level int) (release func(),
 			}
 		}
 		if !yield {
-			err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-			if err == nil {
-				return func() {
-					_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+			for _, f := range slots {
+				err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+				if err == nil {
+					if own != nil {
+						// In: lower levels may take the other slots.
+						_ = syscall.Flock(int(own.Fd()), syscall.LOCK_UN)
+					}
+					return func() {
+						_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+						closeAll()
+					}, time.Since(t0), nil
+				}
+				if !errors.Is(err, syscall.EWOULDBLOCK) {
 					closeAll()
-				}, time.Since(t0), nil
-			}
-			if !errors.Is(err, syscall.EWOULDBLOCK) {
-				closeAll()
-				return nil, 0, err
+					return nil, 0, err
+				}
 			}
 		}
 		if !sleep(ctx, 100*time.Millisecond) {
@@ -109,6 +126,15 @@ func hostStartLock(ctx context.Context, path string, level int) (release func(),
 			return nil, time.Since(t0), ctx.Err()
 		}
 	}
+}
+
+// slotPath is slot i's lock file. Slot 0 keeps the single lock's name, so old
+// and new agents agree during a rolling deploy.
+func slotPath(path string, i int) string {
+	if i == 0 {
+		return path
+	}
+	return fmt.Sprintf("%s.%d", path, i)
 }
 
 // prioPath is level l's lock file. Level 1 keeps the name the boolean
