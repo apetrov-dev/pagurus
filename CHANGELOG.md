@@ -1,6 +1,8 @@
 # Changelog
 
-## v0.1.11
+## v0.2.0
+
+Tagged first as v0.1.11. A minor release because a member with an unenforced pin is now ineligible.
 
 - A member is eligible only if its project's pin is enforced: `restricted=true` on the project, or a
   cluster `instances.placement.scriptlet` that applies `restricted.cluster.groups`. Incus ignores the
