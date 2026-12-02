@@ -61,3 +61,40 @@ func TestWithdrawSparesAStartedTerm(t *testing.T) {
 		t.Fatal("a campaigning conch was not stopped")
 	}
 }
+
+// eligible remembers a passed project check for ProjectCheckTTL, and only a
+// pass: a member whose pin breaks stops campaigning within the TTL and does
+// not take over.
+func TestEligibleRemembersAPassedProjectCheck(t *testing.T) {
+	ttl := ProjectCheckTTL
+	ProjectCheckTTL = 1500 * time.Millisecond
+	t.Cleanup(func() { ProjectCheckTTL = ttl })
+	h := newHarness(t, nil)
+	h.startAll()
+	h.waitRunning("asus", 10*time.Second)
+	checks := func() int {
+		h.sim.mu.Lock()
+		defer h.sim.mu.Unlock()
+		return h.sim.m["dell"].checks
+	}
+	before := checks()
+	time.Sleep(3 * time.Second) // 10 ticks, 2 TTLs
+	if n := checks() - before; n < 1 || n > 3 {
+		t.Errorf("dell checked its project %d times in 3s, want 2 (once per TTL, not per tick)", n)
+	}
+	h.sim.set("dell", func(sm *simMember) { sm.pinBroken = true })
+	time.Sleep(ProjectCheckTTL + 3*h.cfg.EligibleInterval.D())
+	before = checks()
+	time.Sleep(3 * h.cfg.EligibleInterval.D())
+	if n := checks() - before; n < 2 {
+		t.Errorf("dell checked a failing project %d times in 3 ticks: a failure must not be remembered", n)
+	}
+	h.nodes["asus"].crash()
+	h.waitRunning("rpi5", 20*time.Second)
+	h.sim.mu.Lock()
+	starts := h.sim.m["dell"].starts
+	h.sim.mu.Unlock()
+	if starts != 0 {
+		t.Fatalf("dell started the workload %d times with a broken pin", starts)
+	}
+}

@@ -57,6 +57,13 @@ A snapshot round covers all volumes or none: if one volume's snapshot fails, the
 again. A follower whose pull completed but whose record didn't (a failed etcd write) publishes the
 record on its next tick, without waiting for a new round.
 
+A follower lists its snapshots only when there is something to do: its etcd record (`ReplicaCopy`)
+already names the published round, it reads nothing from Incus on that tick. Its
+`pagurus_replica_age_seconds` runs from the last round it snapshotted or pulled, so the gauge still
+rises when rounds stop arriving; it lists every volume, and counts orphans, every 5 minutes, which
+catches a copy changed behind pagurus's back. A snapshot deleted by hand from a follower is
+pulled again with the next round, not on the next tick.
+
 **Rule 4: never destroy the loser's data.** Before a pull overwrites its volume, the member checks
 whether the volume holds writes the source lacks. It does when any of these holds:
 - it has a snapshot newer than their common snapshot that the source doesn't have;

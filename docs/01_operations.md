@@ -178,7 +178,7 @@ Every series carries `svc` and `member` labels; no label has unbounded values.
 | `pagurus_terms_total` | counter | terms held |
 | `pagurus_fence_runs_total{chain,kind,result}` | counter | fences run by the agent (self: `confirmed\|failed\|skipped`; peer: `confirmed\|assumed\|wait\|skipped`). `pagurus fence-self` runs inside conch and isn't counted; its failures show as `pagurus_conch_exits_total{result="fence_failed"}` |
 | `pagurus_conch_exits_total{result}` | counter | `ok`, `fence_failed`, `withdrawn` (stopped while campaigning, e.g. by a move), `other` |
-| `pagurus_replica_age_seconds` | gauge | replicate only: age of this member's newest snapshot |
+| `pagurus_replica_age_seconds` | gauge | replicate only: age of this member's newest snapshot (from its last round; re-listed every 5 min) |
 | `pagurus_replica_pulls_total{result}` | counter | replicate only: pulls into this member, `ok\|failed\|discarded` (the office moved during it) |
 | `pagurus_replica_snapshots_total{result}` | counter | replicate only: the leader's snapshot rounds, `ok\|failed` |
 | `pagurus_orphaned_volumes` | gauge | replicate only: `<vol>-orphaned-*` volumes on this member (rule 4) |

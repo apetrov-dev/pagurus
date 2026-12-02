@@ -119,6 +119,12 @@ var UpTimeout = 5 * time.Minute
 // stalls), and it never delays a self-fence: the lease is etcd's.
 var APIUnavailableMax = 3 * time.Minute
 
+// ProjectCheckTTL is how long a passed CheckProject counts in eligible. The
+// pin, the placement scriptlet and the restart policies change only when an
+// operator changes them, and re-reading them on every tick was most of a
+// waiting member's Incus traffic. A failure is never remembered.
+var ProjectCheckTTL = time.Minute
+
 // beatSlack is added to every beat's budget.
 var beatSlack = 30 * time.Second
 
@@ -167,6 +173,9 @@ type Agent struct {
 	progressDeadline time.Time // a term's loop must report progress before this (heartbeat)
 	backoffUntil     time.Time
 	deferredFor      int64     // replication: the previous holder's epoch this member last stepped aside for
+	projectOKAt      time.Time // eligible: when CheckProject last passed (zero: re-check)
+	replNewest       time.Time // replication: time of the stalest unit's newest snapshot here (zero: unknown)
+	replListedAt     time.Time // replication: when replicaMetrics last listed the volumes
 	failedTerms      int       // consecutive terms given up unhealthy without ever being healthy
 	conch            *exec.Cmd // the running `conch elect`, nil if none
 	termActive       bool      // conch holds the office and its term runs here
@@ -1006,7 +1015,7 @@ func (a *Agent) eligible(ctx context.Context) error {
 	if !online {
 		return errors.New("this member is not Online in the Incus cluster")
 	}
-	if err := a.site.CheckProject(cctx, a.member); err != nil {
+	if err := a.checkProject(cctx); err != nil {
 		return err
 	}
 	a.mu.Lock()
@@ -1016,6 +1025,25 @@ func (a *Agent) eligible(ctx context.Context) error {
 		return errors.New("local instances not confirmed stopped")
 	}
 	return a.checkConfigSkew(cctx)
+}
+
+// checkProject is CheckProject, a pass remembered for ProjectCheckTTL.
+func (a *Agent) checkProject(ctx context.Context) error {
+	a.mu.Lock()
+	at := a.projectOKAt
+	a.mu.Unlock()
+	if !at.IsZero() && a.now().Sub(at) < ProjectCheckTTL {
+		return nil
+	}
+	err := a.site.CheckProject(ctx, a.member)
+	a.mu.Lock()
+	if err == nil {
+		a.projectOKAt = a.now()
+	} else {
+		a.projectOKAt = time.Time{}
+	}
+	a.mu.Unlock()
+	return err
 }
 
 // checkConfigSkew refuses to campaign while a live peer registration carries

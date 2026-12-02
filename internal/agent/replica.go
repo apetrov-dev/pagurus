@@ -151,12 +151,28 @@ func (a *Agent) followReplica(ctx context.Context) {
 	}
 }
 
+// replicaListEvery is how often replicaMetrics lists the volumes. In between,
+// the age runs from the last round this member snapshotted or pulled
+// (noteRound): it still rises when rounds stop arriving, and the listing
+// catches a copy changed behind pagurus's back.
+var replicaListEvery = 5 * time.Minute
+
 // replicaMetrics: the age of this member's newest copy, and its orphans.
 func (a *Agent) replicaMetrics(ctx context.Context) {
+	a.mu.Lock()
+	newest, listed := a.replNewest, a.replListedAt
+	a.mu.Unlock()
+	if !newest.IsZero() && a.now().Sub(listed) < replicaListEvery {
+		a.m.SetGauge("pagurus_replica_age_seconds", a.now().Sub(newest).Seconds())
+		return
+	}
 	cctx, cancel := context.WithTimeout(ctx, a.cfg.Fence.APITimeout.D())
 	defer cancel()
-	if age, ok := a.replicaAge(cctx); ok {
-		a.m.SetGauge("pagurus_replica_age_seconds", age.Seconds())
+	if oldest, ok := a.replicaOldest(cctx); ok {
+		a.mu.Lock()
+		a.replNewest, a.replListedAt = oldest, a.now()
+		a.mu.Unlock()
+		a.m.SetGauge("pagurus_replica_age_seconds", a.now().Sub(oldest).Seconds())
 	}
 	if vs, err := a.repl.ListVolumes(cctx, a.member); err == nil {
 		n := 0
@@ -169,23 +185,35 @@ func (a *Agent) replicaMetrics(ctx context.Context) {
 	}
 }
 
-// replicaAge is the age of the stalest volume's newest pagurus snapshot.
-func (a *Agent) replicaAge(ctx context.Context) (time.Duration, bool) {
+// noteRound records that every unit here now has snapshot name.
+func (a *Agent) noteRound(name string) {
+	s, ok := replica.Parse(name)
+	if !ok {
+		return
+	}
+	a.mu.Lock()
+	a.replNewest = s.At
+	a.mu.Unlock()
+	a.m.SetGauge("pagurus_replica_age_seconds", a.now().Sub(s.At).Seconds())
+}
+
+// replicaOldest is the time of the stalest volume's newest pagurus snapshot.
+func (a *Agent) replicaOldest(ctx context.Context) (time.Time, bool) {
 	var oldest time.Time
 	for _, vol := range a.cfg.Replicate.Units() {
 		names, err := a.repl.VolumeSnapshots(ctx, a.member, vol)
 		if err != nil {
-			return 0, false
+			return time.Time{}, false
 		}
 		n, ok := replica.Newest(names)
 		if !ok {
-			return 0, false
+			return time.Time{}, false
 		}
 		if oldest.IsZero() || n.At.Before(oldest) {
 			oldest = n.At
 		}
 	}
-	return a.now().Sub(oldest), true
+	return oldest, true
 }
 
 // pullOnce pulls the current leader's newest published snapshot, if this
@@ -198,6 +226,12 @@ func (a *Agent) pullOnce(ctx context.Context) {
 	rec, epoch, _, _, err := a.co.Leader(ctx)
 	if err != nil || rec == nil || rec.Member != src.Member || epoch != src.Epoch {
 		return // only the current holder's own publish is a source
+	}
+	// Nothing new: this member's record already is the published round. A
+	// round comes once per interval, and listing every volume's snapshots on
+	// every tick to find that out was most of a follower's Incus reads.
+	if rc, err := a.co.ReplicaCopy(ctx, a.member); err != nil || (rc != nil && rc.Snapshot == src.Snapshot && rc.SourceEpoch == epoch) {
+		return
 	}
 	pctx, done, ok := a.beginPull(ctx)
 	if !ok {
@@ -267,9 +301,7 @@ func (a *Agent) pullOnce(ctx context.Context) {
 		return
 	}
 	a.m.Inc("pagurus_replica_pulls_total", "result", "ok")
-	if s, ok := replica.Parse(src.Snapshot); ok {
-		a.m.SetGauge("pagurus_replica_age_seconds", a.now().Sub(s.At).Seconds())
-	}
+	a.noteRound(src.Snapshot)
 	log.Debug("pulled")
 }
 
@@ -457,7 +489,7 @@ func (t *termState) catchUp(prev string, prevEpoch, myLed int64) error {
 		return err
 	}
 	a.m.Inc("pagurus_replica_pulls_total", "result", "ok")
-	a.m.SetGauge("pagurus_replica_age_seconds", 0)
+	a.noteRound(snap)
 	t.log.Info("replicate: pulled the previous holder's final state; nothing lost", "previous", prev, "snapshot", snap)
 	return nil
 }
@@ -717,13 +749,13 @@ func (t *termState) snapshotRound() string {
 		return ""
 	}
 	a.m.Inc("pagurus_replica_snapshots_total", "result", "ok")
+	a.noteRound(name)
 	if err := a.co.Guarded(ctx, t.epoch, t.lease, a.co.OpPutReplicaSource(coord.ReplicaSource{
 		Member: a.member, Epoch: t.epoch, Snapshot: name, At: a.now().UTC(),
 	})); err != nil {
 		t.log.Warn("replicate: cannot publish the snapshot", "err", err)
 		name = ""
 	}
-	a.m.SetGauge("pagurus_replica_age_seconds", 0)
 	for _, vol := range r.Units() {
 		names, err := a.repl.VolumeSnapshots(ctx, a.member, vol)
 		if err != nil {

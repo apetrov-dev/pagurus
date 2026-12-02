@@ -57,6 +57,8 @@ type simMember struct {
 	unhealthy bool // instances exist but are not Running
 	stopFail  bool // `incus stop` does nothing
 	killFail  bool // cgroup.kill does not empty the cgroup
+	pinBroken bool // CheckProject fails: the project's pin is not what it must be
+	checks    int  // CheckProject calls from this member's agent
 	upFail    bool
 	// upErrRuns: `up` exits non-zero although the instance did start (seen
 	// 2026-10-14: "DNSWatcher: updating dnsmasq records ... peer node is
@@ -225,7 +227,16 @@ func (r *simRT) stall(ctx context.Context, read bool) error {
 }
 
 func (r *simRT) Identity(context.Context) (string, string, error) { return r.me, "x86_64", r.gate() }
-func (r *simRT) CheckProject(context.Context, string) error       { return nil }
+func (r *simRT) CheckProject(context.Context, string) error {
+	r.c.mu.Lock()
+	defer r.c.mu.Unlock()
+	r.c.m[r.me].checks++
+	if r.c.m[r.me].pinBroken {
+		return errors.New("project pin broken")
+	}
+	return nil
+}
+
 func (r *simRT) CheckStart(context.Context, string) error         { return nil }
 func (r *simRT) CheckCgroup2() error                              { return nil }
 

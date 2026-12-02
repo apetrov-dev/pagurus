@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.1
+
+Fewer Incus reads from a waiting member: ~1,500 a minute to an estimated ~300 for 15 services on one host.
+
+- Eligibility remembers a passed project check for a minute (`ProjectCheckTTL`). A failed one is
+  re-checked every tick. The member's own online state stays live every tick.
+- A follower lists no snapshots when its etcd record already names the published round, and takes
+  `pagurus_replica_age_seconds` from its last round, listing every 5 minutes as a backstop.
+- Every read the safety argument rests on stays live (docs/00_design.md § Load on Incus).
+
 ## v0.2.0
 
 Tagged first as v0.1.11. A minor release because a member with an unenforced pin is now ineligible.

@@ -74,6 +74,7 @@ type simRepl struct {
 	snapFail   map[string]bool // volume name -> SnapshotVolume fails
 	refFail    map[string]bool // "<to>/<volume>" -> RefreshVolume into it fails
 	calls      int             // every volume call, any member
+	lists      map[string]int  // VolumeSnapshots calls, per calling member
 	// primary is the unit the workload writes: "data", or an instance's
 	// unit for a service that replicates a whole instance.
 	primary string
@@ -90,7 +91,7 @@ func (c *simCluster) primary() string {
 func (c *simCluster) repl() *simRepl {
 	if c.vol == nil {
 		c.vol = &simRepl{vols: map[string]map[string]*simVol{}, pullDelay: map[string]time.Duration{}, perWrite: map[string]time.Duration{}, pulling: map[string]bool{},
-			startHead: map[string]int64{}, stopHead: map[string]int64{}, pulled: map[string]int64{}, refreshes: map[string]int{}, failed: map[string]int{}, hooks: map[string]int{}, shifted: map[string]int{}, snapFail: map[string]bool{}, refFail: map[string]bool{}}
+			startHead: map[string]int64{}, stopHead: map[string]int64{}, pulled: map[string]int64{}, refreshes: map[string]int{}, failed: map[string]int{}, hooks: map[string]int{}, shifted: map[string]int{}, snapFail: map[string]bool{}, refFail: map[string]bool{}, lists: map[string]int{}}
 	}
 	return c.vol
 }
@@ -145,6 +146,7 @@ func (r *simRT) VolumeSnapshots(ctx context.Context, member, vol string) ([]stri
 	if err := r.volOp(member); err != nil {
 		return nil, err
 	}
+	r.c.repl().lists[r.me]++
 	return r.c.volume(member, vol).names(), nil
 }
 
@@ -1201,4 +1203,28 @@ func TestReplicaInstanceOldLeaderReturnsOrphaned(t *testing.T) {
 		t.Errorf("pagurus_orphaned_volumes on asus = %v, want 1", v)
 	}
 	h.holdOne("dell", 2*time.Second)
+}
+
+// A follower with nothing new to pull lists no snapshots: its etcd record
+// already is the published round. Its age gauge still rises between rounds.
+func TestReplicaQuietFollowerDoesNotList(t *testing.T) {
+	h := newReplHarness(t, func(c *config.Config) {
+		replicated(time.Minute)(c)
+		c.Replicate.Interval = config.Duration(time.Hour) // one round only: the term's first
+		c.Replicate.MaxStaleness = config.Duration(2 * time.Hour)
+	})
+	h.startAll()
+	h.waitRunning("asus", 10*time.Second)
+	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
+	time.Sleep(4 * h.cfg.EligibleInterval.D()) // the first listing after the pull
+	lists := func() int { return h.replStat(func(r *simRepl) int { return r.lists["dell"] }) }
+	age := func() float64 { return h.nodes["dell"].agent.m.Get("pagurus_replica_age_seconds") }
+	before, ageBefore := lists(), age()
+	time.Sleep(10 * h.cfg.EligibleInterval.D())
+	if n := lists() - before; n != 0 {
+		t.Errorf("dell listed snapshots %d times in 10 quiet ticks, want 0", n)
+	}
+	if a := age(); a <= ageBefore {
+		t.Errorf("dell's replica age went from %.1fs to %.1fs between rounds, want it rising", ageBefore, a)
+	}
 }

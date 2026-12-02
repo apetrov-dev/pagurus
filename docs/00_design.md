@@ -220,6 +220,33 @@ nor acts. Two rules keep it from making things worse:
 `TestIncusStall90sHoldsTheTerm`, `TestIncusStall200sHoldsUntilTheBound` and
 `TestIncusDeadEndsTheTermAfterTheBound` drive these in the sim at 1/15 of live timing.
 
+## Load on Incus
+
+Each request costs incusd cluster-database work, and on a small cluster member it adds up: with
+15 services, the waiting members' agents made ~25 requests/s on one host, and that incusd used
+most of a core. Most of it re-read things that only an operator changes. So:
+
+- **Remembered for a minute (`ProjectCheckTTL`)**: a *passed* project check in eligibility (the
+  pin, the placement scriptlet, the group's members, the instances' restart policies). A failed
+  one is re-checked on every tick, so a member stops campaigning within a minute of its pin
+  breaking. Preflight always checks live.
+- **Skipped when etcd says there is nothing new**: a follower's snapshot listings
+  ([replication](02_replication.md)).
+- **Always live**: everything the safety argument reads. The member's own online state on every
+  eligibility tick; every instance list (and the project read before it, which is what stops a
+  restricted client's empty list from passing as "all stopped"); peer online states; fences,
+  starts, stops, audits; the leader's rounds.
+
+Not done, and why:
+- *A TTL cache inside the Incus client*: it would also serve the reads above that must be live,
+  the project read before an instance list first among them.
+- *A cache invalidated by the `/1.0/events` stream*: a second moving part (reconnects, missed
+  events) for nothing a minute's TTL doesn't give.
+- *One reader or proxy per host shared by the agents*: it needs a fail-open path to the socket
+  for when it stalls.
+- *One daemon running every service as an actor*: a crash, deadlock or OOM would stop every
+  agent at once, and every service would self-fence together; today one agent fails alone.
+
 ## Timing
 
 ```
