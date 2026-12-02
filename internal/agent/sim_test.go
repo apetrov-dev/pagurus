@@ -237,8 +237,8 @@ func (r *simRT) CheckProject(context.Context, string) error {
 	return nil
 }
 
-func (r *simRT) CheckStart(context.Context, string) error         { return nil }
-func (r *simRT) CheckCgroup2() error                              { return nil }
+func (r *simRT) CheckStart(context.Context, string) error { return nil }
+func (r *simRT) CheckCgroup2() error                      { return nil }
 
 func (r *simRT) MemberOnline(ctx context.Context, m string) (bool, error) {
 	if err := r.stall(ctx, true); err != nil {
