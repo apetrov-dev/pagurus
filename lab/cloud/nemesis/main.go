@@ -137,27 +137,45 @@ func (l lab) leader(from string) string {
 }
 
 // settled: the leader is the only member running the workload, and it answers.
-func (l lab) settled() (string, bool) {
+// The error says which of those doesn't hold.
+func (l lab) settled() (string, error) {
 	lead := l.leader(l.hosts[0].name)
 	if lead == "" {
-		return "", false
+		return "", errors.New("no leader in etcd")
 	}
 	on, err := l.sh(l.hosts[0].name, `timeout 20 incus list --all-projects -f json | jq -r '[.[] | select(.status=="Running" and (.project|startswith("whoami-"))) | .project[7:]] | join(" ")'`)
-	if err != nil || on != lead {
-		return lead, false
+	if err != nil {
+		return lead, fmt.Errorf("listing instances: %w", err)
+	}
+	if on != lead {
+		return lead, fmt.Errorf("Incus shows the workload running on %q", on)
 	}
 	_, err = l.sh(lead, `a=$(etcdctl --command-timeout=3s get /pagurus/v2/whoami/endpoint --print-value-only | jq -r '.addresses | to_entries[0].value'); curl -fsS -m 3 "http://$a/health" >/dev/null`)
-	return lead, err == nil
+	if err != nil {
+		return lead, fmt.Errorf("probing the endpoint: %w", err)
+	}
+	return lead, nil
+}
+
+// state is what the cluster says, for a run that did not settle.
+func (l lab) report() string {
+	var b strings.Builder
+	for _, h := range l.hosts {
+		out, err := l.sh(h.name, `timeout 15 incus list --all-projects -f csv -c e,n,s,L 2>&1; timeout 8 etcdctl --command-timeout=3s endpoint status --cluster 2>&1; timeout 8 etcdctl --command-timeout=3s get --prefix /pagurus/v2/ 2>&1`)
+		fmt.Fprintf(&b, "== %s %v\n%s\n", h.name, err, out)
+	}
+	return b.String()
 }
 
 func (l lab) settle(limit time.Duration) (string, error) {
 	for end := time.Now().Add(limit); ; time.Sleep(2 * time.Second) {
-		lead, ok := l.settled()
-		if ok {
+		lead, why := l.settled()
+		if why == nil {
 			return lead, nil
 		}
 		if time.Now().After(end) {
-			return lead, fmt.Errorf("not settled after %s (leader %q)", limit, lead)
+			fmt.Print(l.report())
+			return lead, fmt.Errorf("not settled after %s (leader %q): %w", limit, lead, why)
 		}
 	}
 }
