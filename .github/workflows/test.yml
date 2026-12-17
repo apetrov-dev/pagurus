@@ -32,4 +32,12 @@ jobs:
         run: CGO_ENABLED=0 go build -ldflags="-s -w" -o . ./cmd/pagurus ./cmd/pagurus-term
 
       - name: Run unit, integration and simulation tests (race)
-        run: go test -race -timeout 30m ./...
+        run: go test -race -timeout 30m -coverprofile=coverage.out ./...
+
+      - name: Upload coverage to Codecov
+        # pull requests from forks get no secret
+        if: github.event_name == 'push'
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.out
