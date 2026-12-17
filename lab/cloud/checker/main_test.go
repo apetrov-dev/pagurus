@@ -65,6 +65,16 @@ func TestSilenceAndReadErrorsAreUnknown(t *testing.T) {
 	}
 }
 
+// A host that is reset leaves "running" as its last word. What another member
+// runs while it is down is not an overlap.
+func TestAResetHostStopsCountingAsRunning(t *testing.T) {
+	a := rec(t, 0, "111"+strings.Repeat("_", 30)+"00")
+	b := rec(t, 0, "000000000011111111110000000000000000")
+	if got := overlaps([]recording{a, b}); len(got) != 0 || len(a.unknown) != 1 {
+		t.Fatalf("overlaps %+v, unknown %v", got, a.unknown)
+	}
+}
+
 func TestNothingToJudge(t *testing.T) {
 	if _, err := read("m", strings.NewReader("")); err == nil {
 		t.Fatal("an empty recording was accepted")

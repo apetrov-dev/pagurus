@@ -29,7 +29,7 @@ func TestEveryFaultRevertsItselfAndSparesSSH(t *testing.T) {
 		if !strings.Contains(s, "RuntimeMaxSec=90") || !strings.Contains(s, "ExecStopPost=") {
 			t.Errorf("%s: no self-revert:\n%s", f.name, s)
 		}
-		if slices.Contains(strings.Split(f.ports, ","), "22") {
+		if slices.Contains(strings.Split(f.ports, ","), "22") || strings.Contains(f.on, "ssh") {
 			t.Errorf("%s cuts ssh", f.name)
 		}
 		c := exec.Command("sh", "-n")

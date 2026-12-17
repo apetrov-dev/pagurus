@@ -1,0 +1,7 @@
+#!/bin/sh
+# Confirm for gce-off, read-only: 0 only if the VM is TERMINATED. SUSPENDED is
+# not off: it resumes with the workload still running.
+#   gce-is-off <instance>
+set -eu
+status=$(gcloud compute instances list --filter="name=($1)" --format='value(status)') # set -e: a failed call is not an answer
+[ "$status" = TERMINATED ]

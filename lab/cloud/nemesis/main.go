@@ -28,9 +28,17 @@ type fault struct {
 	in     bool   // drop what arrives
 	out    bool   // drop what leaves
 	flap   bool   // on and off every 2-8 s
+	// on and off are shell for the other faults; $(...) is resolved when armed
+	on, off string
+	both    bool // aimed at both followers: etcd loses its quorum (Mode B)
 }
 
 const etcd, incus = "2379,2380", "8443"
+
+func freeze(name, unit string) fault {
+	pid := "$(systemctl show -p MainPID --value " + unit + ")"
+	return fault{name: name, leader: true, on: "kill -STOP " + pid, off: "kill -CONT " + pid + " || true"}
+}
 
 var faults = []fault{
 	{name: "leader-etcd", leader: true, ports: etcd, in: true, out: true},
@@ -41,6 +49,13 @@ var faults = []fault{
 	{name: "leader-flap", leader: true, ports: etcd + "," + incus, in: true, out: true, flap: true},
 	{name: "leader-slow", leader: true},
 	{name: "follower-both", ports: etcd + "," + incus, in: true, out: true},
+	{name: "leader-agent-kill", leader: true, on: "systemctl kill -s KILL --kill-whom=main pagurus@whoami", off: "true"},
+	freeze("leader-agent-freeze", "pagurus@whoami"),
+	{name: "leader-conch-kill", leader: true, on: "pkill -KILL -x conch", off: "true"},
+	freeze("leader-incusd-freeze", "incus"),
+	{name: "leader-etcd-stop", leader: true, on: "systemctl stop etcd", off: "systemctl start etcd"},
+	{name: "etcd-quorum-loss", on: "systemctl stop etcd", off: "systemctl start etcd", both: true},
+	{name: "leader-reset", leader: true, on: "sleep 1; echo b >/proc/sysrq-trigger", off: "true"},
 }
 
 func rules(f fault, peers []string) string {
@@ -64,7 +79,10 @@ func rules(f fault, peers []string) string {
 func script(f fault, peers []string, dur time.Duration, rng *rand.Rand) string {
 	secs := int(dur.Seconds())
 	on, off := "nft -f /run/nemesis.nft", "nft delete table inet nemesis"
-	if f.ports == "" {
+	switch {
+	case f.on != "":
+		on, off = f.on, f.off
+	case f.ports == "":
 		on = "tc qdisc add dev $dev root netem delay 200ms 50ms loss 5%"
 		off = "tc qdisc del dev $dev root"
 	}
@@ -197,6 +215,7 @@ func run() error {
 	seed := flag.Uint64("seed", 1, "order and flap phases")
 	dur := flag.Duration("dur", 60*time.Second, "how long each fault lasts")
 	names := flag.String("faults", "", "comma separated; default all, shuffled")
+	repeat := flag.Duration("for", 0, "keep shuffling and injecting until this long has passed")
 	outPath := flag.String("out", "timeline.jsonl", "fault timeline")
 	flag.Parse()
 	rng := rand.New(rand.NewPCG(*seed, 0))
@@ -215,19 +234,23 @@ func run() error {
 	defer out.Close()
 	enc := json.NewEncoder(out)
 	failed := 0
-	for _, f := range todo {
+	began := time.Now()
+	for i := 0; i < len(todo) || time.Since(began) < *repeat; i++ {
+		if i > 0 && i%len(todo) == 0 {
+			rng.Shuffle(len(todo), func(a, b int) { todo[a], todo[b] = todo[b], todo[a] })
+		}
+		f := todo[i%len(todo)]
 		lead, err := l.settle(3 * time.Minute)
 		if err != nil {
 			return fmt.Errorf("before %s: %w", f.name, err)
 		}
-		var target string
-		var peers []string
+		var targets, peers []string
 		for _, h := range l.hosts {
-			if (h.name == lead) == f.leader && target == "" {
-				target = h.name
+			if (h.name == lead) == f.leader && (len(targets) == 0 || f.both) {
+				targets = append(targets, h.name)
 			}
 		}
-		witness := ""
+		target, witness := targets[0], ""
 		for _, h := range l.hosts {
 			if h.name != target {
 				peers = append(peers, h.ip)
@@ -236,8 +259,11 @@ func run() error {
 		}
 		e := entry{Fault: f.name, Target: target, Leader: lead, Injected: time.Now().UnixNano()}
 		fmt.Printf("%s  %s on %s (leader %s)\n", time.Now().UTC().Format("15:04:05"), f.name, target, lead)
-		if _, err := l.sh(target, script(f, peers, *dur, rng)); err != nil {
-			return fmt.Errorf("arming %s: %w", f.name, err)
+		armed := script(f, peers, *dur, rng)
+		for _, m := range targets {
+			if _, err := l.sh(m, armed); err != nil {
+				return fmt.Errorf("arming %s: %w", f.name, err)
+			}
 		}
 		start := time.Now()
 		for time.Since(start) < *dur+2*time.Second {

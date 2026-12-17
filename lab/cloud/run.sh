@@ -6,14 +6,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 STATE=${STATE:-$HOME/.local/state/pagurus-cloud}
 OUT=${OUT:-$(mktemp -d)}
+mkdir -p "$OUT"
 s() { local m=$1; shift; ssh -F "$STATE/ssh_config" -o BatchMode=yes "$m" "$@" </dev/null; }
 mapfile -t members < <(awk '{print $1}' "$STATE/hosts")
 
 CGO_ENABLED=0 go build -o "$OUT/recorder" ./lab/cloud/recorder
 for m in "${members[@]}"; do
-  s "$m" 'systemctl stop recorder 2>/dev/null; rm -f /var/tmp/truth.jsonl'
+  s "$m" 'systemctl disable --now recorder 2>/dev/null; rm -f /var/tmp/truth.jsonl'
   scp -q -F "$STATE/ssh_config" "$OUT/recorder" "$m:/usr/local/bin/recorder"
-  s "$m" "systemd-run --quiet --collect --unit=recorder /usr/local/bin/recorder -member $m -prefixes whoami -out /var/tmp/truth.jsonl"
+  # an enabled unit, not a transient one: recording resumes after a host reset
+  s "$m" "printf '%s\n' '[Service]' 'ExecStart=/usr/local/bin/recorder -member $m -prefixes whoami -out /var/tmp/truth.jsonl' 'Restart=always' '[Install]' 'WantedBy=multi-user.target' >/etc/systemd/system/recorder.service && systemctl daemon-reload && systemctl enable --quiet --now recorder"
 done
 
 rc=0
@@ -21,7 +23,7 @@ go run ./lab/cloud/nemesis -state "$STATE" -out "$OUT/timeline.jsonl" "$@" || rc
 
 args=()
 for m in "${members[@]}"; do
-  s "$m" 'systemctl stop recorder'
+  s "$m" 'systemctl disable --quiet --now recorder'
   scp -q -F "$STATE/ssh_config" "$m:/var/tmp/truth.jsonl" "$OUT/truth-$m.jsonl"
   s "$m" 'journalctl -u pagurus@whoami --no-pager -o short-iso-precise' >"$OUT/agent-$m.log"
   args+=("$m=$OUT/truth-$m.jsonl")

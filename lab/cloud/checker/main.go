@@ -61,8 +61,9 @@ func read(member string, r io.Reader) (recording, error) {
 	for sc.Scan() {
 		var x record.Record
 		if err := json.Unmarshal(sc.Bytes(), &x); err != nil {
-			out.unknown = append(out.unknown, span{last.Real, math.MaxInt64}) // a torn tail
-			break
+			// torn by a hard reset; what follows the reboot is still good
+			out.unknown = append(out.unknown, span{last.Real, last.Real + int64(maxGap)})
+			continue
 		}
 		if e, ok := clockError(x.Chrony); ok {
 			out.err, clocked = max(out.err, e), true
@@ -78,6 +79,12 @@ func read(member string, r io.Reader) (recording, error) {
 			}
 			if d > int64(maxGap) || x.Boot-last.Boot > d+int64(maxGap) {
 				out.unknown = append(out.unknown, span{last.Real, x.Real})
+				// nothing is known to have run across it: a reset host must
+				// not count as running until it reports again
+				for p, from := range open {
+					out.running[p] = append(out.running[p], span{from, last.Real})
+					delete(open, p)
+				}
 			}
 		}
 		if len(x.Error) > 0 {
