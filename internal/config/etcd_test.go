@@ -16,7 +16,7 @@ import (
 
 func cfgWithEtcd(t *testing.T, etcd string) (*config.Config, error) {
 	t.Helper()
-	return config.Parse([]byte(`{"service": "s", "project_prefix": "p", "members": ["asus"], "start": {"kind": "instances"}, "etcd": ` + etcd + `}`))
+	return config.Parse([]byte(`{"service": "s", "project_prefix": "p", "members": ["node1"], "start": {"kind": "instances"}, "etcd": ` + etcd + `}`))
 }
 
 func TestEtcdSecurityValidation(t *testing.T) {

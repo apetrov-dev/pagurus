@@ -68,10 +68,10 @@ func TestLeaderVacantHeldIdentified(t *testing.T) {
 	if rec, _, _, _, _ := co.Leader(ctx); rec.Member != "" {
 		t.Fatalf("stale record named the holder: %+v", rec)
 	}
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutLeader(coord.LeaderRecord{Member: "asus", Epoch: epoch}, lease)); err != nil {
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutLeader(coord.LeaderRecord{Member: "node1", Epoch: epoch}, lease)); err != nil {
 		t.Fatal(err)
 	}
-	if rec, _, _, _, _ := co.Leader(ctx); rec.Member != "asus" {
+	if rec, _, _, _, _ := co.Leader(ctx); rec.Member != "node1" {
 		t.Fatalf("identified: %+v", rec)
 	}
 }
@@ -82,7 +82,7 @@ func TestGuardedRefusesSupersededTerms(t *testing.T) {
 	cli, co := setup(t)
 	ctx := context.Background()
 	e, epoch, lease := campaign(t, cli, co)
-	ms := co.OpPutMS("dell", coord.MemberState{State: coord.Stopped})
+	ms := co.OpPutMS("node2", coord.MemberState{State: coord.Stopped})
 	if err := co.Guarded(ctx, epoch, lease, ms); err != nil {
 		t.Fatalf("holder refused: %v", err)
 	}
@@ -119,24 +119,24 @@ func TestAckFenced(t *testing.T) {
 	cli, co := setup(t)
 	ctx := context.Background()
 	// Vacant: allowed.
-	if err := co.AckFenced(ctx, "dell", "op"); err != nil {
+	if err := co.AckFenced(ctx, "node2", "op"); err != nil {
 		t.Fatalf("vacant: %v", err)
 	}
 	st, _ := co.MemberStates(ctx)
-	if st["dell"].State != coord.Stopped || st["dell"].Reason != "operator fence-ack" {
-		t.Fatalf("record %+v", st["dell"])
+	if st["node2"].State != coord.Stopped || st["node2"].Reason != "operator fence-ack" {
+		t.Fatalf("record %+v", st["node2"])
 	}
 	_, epoch, lease := campaign(t, cli, co)
-	if err := co.AckFenced(ctx, "dell", "op"); err == nil || !strings.Contains(err.Error(), "not identified") {
+	if err := co.AckFenced(ctx, "node2", "op"); err == nil || !strings.Contains(err.Error(), "not identified") {
 		t.Fatalf("unidentified holder: %v, want a refusal", err)
 	}
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutLeader(coord.LeaderRecord{Member: "asus", Epoch: epoch}, lease)); err != nil {
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutLeader(coord.LeaderRecord{Member: "node1", Epoch: epoch}, lease)); err != nil {
 		t.Fatal(err)
 	}
-	if err := co.AckFenced(ctx, "asus", "op"); err == nil || !strings.Contains(err.Error(), "holds the office") {
+	if err := co.AckFenced(ctx, "node1", "op"); err == nil || !strings.Contains(err.Error(), "holds the office") {
 		t.Fatalf("the holder: %v, want a refusal", err)
 	}
-	if err := co.AckFenced(ctx, "dell", "op"); err != nil {
+	if err := co.AckFenced(ctx, "node2", "op"); err != nil {
 		t.Fatalf("another member while held: %v", err)
 	}
 }
@@ -145,27 +145,27 @@ func TestReportSelfStoppedIsACompareAndSwap(t *testing.T) {
 	cli, co := setup(t)
 	ctx := context.Background()
 	_, epoch, lease := campaign(t, cli, co)
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutMS("rpi5", coord.MemberState{State: coord.MayRun, Epoch: epoch})); err != nil {
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutMS("node3", coord.MemberState{State: coord.MayRun, Epoch: epoch})); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := co.MemberStates(ctx)
-	seen := st["rpi5"].ModRev
-	// The leader records something newer before rpi5's report lands.
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutMS("rpi5", coord.MemberState{State: coord.MayRun, Epoch: epoch, Reason: "newer"})); err != nil {
+	seen := st["node3"].ModRev
+	// The leader records something newer before node3's report lands.
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutMS("node3", coord.MemberState{State: coord.MayRun, Epoch: epoch, Reason: "newer"})); err != nil {
 		t.Fatal(err)
 	}
-	if err := co.ReportSelfStopped(ctx, "rpi5", seen, coord.MemberState{State: coord.Stopped}); err == nil {
+	if err := co.ReportSelfStopped(ctx, "node3", seen, coord.MemberState{State: coord.Stopped}); err == nil {
 		t.Fatal("a report based on a stale read overwrote a newer record")
 	}
 	st, _ = co.MemberStates(ctx)
-	if err := co.ReportSelfStopped(ctx, "rpi5", st["rpi5"].ModRev, coord.MemberState{State: coord.Stopped}); err != nil {
+	if err := co.ReportSelfStopped(ctx, "node3", st["node3"].ModRev, coord.MemberState{State: coord.Stopped}); err != nil {
 		t.Fatalf("current read: %v", err)
 	}
 }
 
 func TestMemberStatesRejectsGarbage(t *testing.T) {
 	cli, co := setup(t)
-	if _, err := cli.Put(context.Background(), co.MSKey("asus"), "{not json"); err != nil {
+	if _, err := cli.Put(context.Background(), co.MSKey("node1"), "{not json"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := co.MemberStates(context.Background()); err == nil {
@@ -180,20 +180,20 @@ func TestRegistrationsPinEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := co.Register(ctx, "dell", g.ID, coord.Registration{Version: "v", ConfigHash: "abc"}); err != nil {
+	if err := co.Register(ctx, "node2", g.ID, coord.Registration{Version: "v", ConfigHash: "abc"}); err != nil {
 		t.Fatal(err)
 	}
 	regs, err := co.Registrations(ctx)
-	if err != nil || regs["dell"].ConfigHash != "abc" {
+	if err != nil || regs["node2"].ConfigHash != "abc" {
 		t.Fatalf("%+v %v", regs, err)
 	}
 	if p, _ := co.Pin(ctx); p != "" {
 		t.Fatalf("pin %q", p)
 	}
-	if err := co.SetPin(ctx, "rpi5"); err != nil {
+	if err := co.SetPin(ctx, "node3"); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := co.Pin(ctx); p != "rpi5" {
+	if p, _ := co.Pin(ctx); p != "node3" {
 		t.Fatalf("pin %q", p)
 	}
 	if err := co.SetPin(ctx, ""); err != nil {
@@ -206,7 +206,7 @@ func TestRegistrationsPinEndpoint(t *testing.T) {
 		t.Fatalf("no endpoint: %+v %v", ep, err)
 	}
 	_, epoch, lease := campaign(t, cli, co)
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutEndpoint(coord.Endpoint{Member: "asus", Epoch: epoch, Addresses: map[string]string{"web": "192.0.2.1"}}, lease)); err != nil {
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutEndpoint(coord.Endpoint{Member: "node1", Epoch: epoch, Addresses: map[string]string{"web": "192.0.2.1"}}, lease)); err != nil {
 		t.Fatal(err)
 	}
 	if ep, err := co.GetEndpoint(ctx); err != nil || ep.Addresses["web"] != "192.0.2.1" {
@@ -218,11 +218,11 @@ func TestRegistrationsPinEndpoint(t *testing.T) {
 func TestPinForExpires(t *testing.T) {
 	ctx := context.Background()
 	_, co := setup(t)
-	if _, err := co.PinFor(ctx, "rpi5", 2*time.Second); err != nil {
+	if _, err := co.PinFor(ctx, "node3", 2*time.Second); err != nil {
 		t.Fatal(err)
 	}
-	if p, _ := co.Pin(ctx); p != "rpi5" {
-		t.Fatalf("pin %q, want rpi5", p)
+	if p, _ := co.Pin(ctx); p != "node3" {
+		t.Fatalf("pin %q, want node3", p)
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -240,20 +240,20 @@ func TestPinForExpires(t *testing.T) {
 func TestClearPinIf(t *testing.T) {
 	ctx := context.Background()
 	_, co := setup(t)
-	rev, err := co.PinFor(ctx, "dell", time.Minute)
+	rev, err := co.PinFor(ctx, "node2", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := co.SetPin(ctx, "rpi5"); err != nil {
+	if err := co.SetPin(ctx, "node3"); err != nil {
 		t.Fatal(err)
 	}
 	if ok, err := co.ClearPinIf(ctx, rev); err != nil || ok {
 		t.Fatalf("cleared a newer pin: %v %v", ok, err)
 	}
-	if p, _ := co.Pin(ctx); p != "rpi5" {
-		t.Fatalf("pin %q, want rpi5", p)
+	if p, _ := co.Pin(ctx); p != "node3" {
+		t.Fatalf("pin %q, want node3", p)
 	}
-	rev, err = co.PinFor(ctx, "dell", time.Minute)
+	rev, err = co.PinFor(ctx, "node2", time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,11 +272,11 @@ func TestReplicaKeys(t *testing.T) {
 		t.Fatalf("ReplicaSource on an empty store = %v, %v", s, err)
 	}
 	_, epoch, lease := campaign(t, cli, co)
-	src := coord.ReplicaSource{Member: "asus", Epoch: epoch, Snapshot: "pagurus-1-20261015T220000000Z", At: time.Now().UTC()}
-	if err := co.Guarded(ctx, epoch, lease, co.OpPutReplicaSource(src), co.OpPutReplicaLed("asus", epoch)); err != nil {
+	src := coord.ReplicaSource{Member: "node1", Epoch: epoch, Snapshot: "pagurus-1-20261015T220000000Z", At: time.Now().UTC()}
+	if err := co.Guarded(ctx, epoch, lease, co.OpPutReplicaSource(src), co.OpPutReplicaLed("node1", epoch)); err != nil {
 		t.Fatal(err)
 	}
-	if err := co.Guarded(ctx, epoch+1000, lease, co.OpPutReplicaLed("dell", epoch+1000)); !errors.Is(err, coord.ErrNotLeader) {
+	if err := co.Guarded(ctx, epoch+1000, lease, co.OpPutReplicaLed("node2", epoch+1000)); !errors.Is(err, coord.ErrNotLeader) {
 		t.Fatalf("a superseded term wrote replica/led: %v", err)
 	}
 	got, err := co.ReplicaSource(ctx)
@@ -284,13 +284,13 @@ func TestReplicaKeys(t *testing.T) {
 		t.Fatalf("ReplicaSource = %+v, %v", got, err)
 	}
 	led, err := co.ReplicaLed(ctx)
-	if err != nil || len(led) != 1 || led["asus"] != epoch {
+	if err != nil || len(led) != 1 || led["node1"] != epoch {
 		t.Fatalf("ReplicaLed = %v, %v", led, err)
 	}
-	if err := co.PutReplicaCopy(ctx, "dell", coord.ReplicaCopy{Snapshot: src.Snapshot, SourceEpoch: epoch, Orphaned: map[string]string{"data": "k"}}); err != nil {
+	if err := co.PutReplicaCopy(ctx, "node2", coord.ReplicaCopy{Snapshot: src.Snapshot, SourceEpoch: epoch, Orphaned: map[string]string{"data": "k"}}); err != nil {
 		t.Fatal(err)
 	}
-	if rc, err := co.ReplicaCopy(ctx, "dell"); err != nil || rc == nil || rc.Orphaned["data"] != "k" {
+	if rc, err := co.ReplicaCopy(ctx, "node2"); err != nil || rc == nil || rc.Orphaned["data"] != "k" {
 		t.Fatalf("ReplicaCopy = %+v, %v", rc, err)
 	}
 	if ms, err := co.MemberStates(ctx); err != nil || len(ms) != 0 {
@@ -301,11 +301,11 @@ func TestReplicaKeys(t *testing.T) {
 func TestAcceptStaleIsConsumedOnceByTheLeader(t *testing.T) {
 	cli, co := setup(t)
 	ctx := context.Background()
-	if err := co.SetAcceptStale(ctx, coord.AcceptStale{Member: "dell", By: "op", At: time.Now()}); err != nil {
+	if err := co.SetAcceptStale(ctx, coord.AcceptStale{Member: "node2", By: "op", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
 	a, err := co.GetAcceptStale(ctx)
-	if err != nil || a == nil || a.Member != "dell" || a.ModRev == 0 {
+	if err != nil || a == nil || a.Member != "node2" || a.ModRev == 0 {
 		t.Fatalf("GetAcceptStale = %+v, %v", a, err)
 	}
 	_, epoch, lease := campaign(t, cli, co)

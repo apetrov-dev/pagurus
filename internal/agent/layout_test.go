@@ -16,7 +16,7 @@ type layoutRT struct {
 	local []string
 }
 
-func (r *layoutRT) Identity(context.Context) (string, string, error)   { return "asus", "x86_64", nil }
+func (r *layoutRT) Identity(context.Context) (string, string, error)   { return "node1", "x86_64", nil }
 func (r *layoutRT) CheckProject(context.Context, string) error         { return nil }
 func (r *layoutRT) CheckStart(context.Context, string) error           { return nil }
 func (r *layoutRT) CheckCgroup2() error                                { return nil }
@@ -34,7 +34,7 @@ func (r *layoutRT) Kill(context.Context, string) error                   { retur
 func (r *layoutRT) IPv4(context.Context, string, string) (string, error) { return "", nil }
 
 func TestPreflightRefusesAnUnrecognisedCgroupLayout(t *testing.T) {
-	running := incus.Instance{Name: "svc-1", Status: incus.StatusRunning, Location: "asus", Type: "container"}
+	running := incus.Instance{Name: "svc-1", Status: incus.StatusRunning, Location: "node1", Type: "container"}
 	for name, c := range map[string]struct {
 		rt   *layoutRT
 		want bool // want errCgroupLayout

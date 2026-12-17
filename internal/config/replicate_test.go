@@ -11,9 +11,9 @@ import (
 // The hash of a config without "replicate", computed before the replicate
 // block existed (pagurus 521703c8). The deployed agents publish this value: a
 // change here is config skew between old and new agents on every member.
-const goldenNoReplicate = "6c0168c9ed1198d8"
+const goldenNoReplicate = "317812dd50fa339c"
 
-const goldenCfg = `{"service":"whoami","start":{"kind":"instances"},"project_prefix":"pg-whoami","members":["asus","dell","rpi5"],"etcd":{"endpoints":["127.0.0.1:2379"]}}`
+const goldenCfg = `{"service":"whoami","start":{"kind":"instances"},"project_prefix":"pg-whoami","members":["node1","node2","node3"],"etcd":{"endpoints":["127.0.0.1:2379"]}}`
 
 func TestSafetyHashWithoutReplicateIsUnchanged(t *testing.T) {
 	c, err := Parse([]byte(goldenCfg))
@@ -73,7 +73,7 @@ func TestReplicateValidation(t *testing.T) {
 }
 
 const instancesBase = `{"service":"vmlab","start":{"kind":"instances","names":["vm"]},"project_prefix":"pg-vmlab",
-  "members":["asus","dell"],"etcd":{"endpoints":["127.0.0.1:2379"]}%s}`
+  "members":["node1","node2"],"etcd":{"endpoints":["127.0.0.1:2379"]}%s}`
 
 // replicate.instances: whole instances as replica units, after the volumes.
 // Only for the instances starter with the instance named: compose recreates

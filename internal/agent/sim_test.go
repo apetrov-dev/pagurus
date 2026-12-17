@@ -77,7 +77,7 @@ type simMember struct {
 	// dieAfterUp: the next N starts' workload dies right after `up` returns
 	// (its cgroup is gone at once), while Incus still lists it Running for
 	// staleLists more List calls: the status lag a crash at start leaves
-	// (gokapi-dev on asus 2026-10-18, a container init killed mid-restart).
+	// (gokapi-dev on node1 2026-10-18, a container init killed mid-restart).
 	dieAfterUp int
 	staleLists int
 	stale      int // List calls left that report the dead workload Running
@@ -98,7 +98,7 @@ type simMember struct {
 	// 2026-10-18: "context deadline exceeded" at incus-api-stop's 15 s).
 	listDelay time.Duration
 	// frozenUntil: this member's incusd answers no API call until then (the
-	// 90 s cluster-database stall, asus 2026-10-21..23). A call waits for the
+	// 90 s cluster-database stall, node1 2026-10-21..23). A call waits for the
 	// freeze to end or for its context; reads then fail the way the Incus
 	// driver reports them (backend.ErrAPIUnavailable).
 	frozenUntil time.Time
@@ -524,7 +524,7 @@ func testConfig(t *testing.T, mutate func(*config.Config)) *config.Config {
 	t.Helper()
 	raw := `{
 	  "service": "svc", "compose": "/dev/null", "project_prefix": "sgl-svc",
-	  "members": ["asus", "dell", "rpi5"],
+	  "members": ["node1", "node2", "node3"],
 	  "etcd": {"endpoints": ["x"], "op_timeout": "400ms"},
 	  "lease": {"ttl": "8s", "renew_interval": "500ms", "margin": "500ms"},
 	  "self_fence": {"stop_budget": "1s", "kill_budget": "500ms"},
@@ -569,7 +569,7 @@ func newClusterHarness(t *testing.T, mutate func(*config.Config)) (*harness, *te
 }
 
 func newHarnessOn(t *testing.T, mutate func(*config.Config), eps []string, state string) *harness {
-	h := &harness{t: t, cfg: testConfig(t, mutate), sim: newSim(t, "asus", "dell", "rpi5"),
+	h := &harness{t: t, cfg: testConfig(t, mutate), sim: newSim(t, "node1", "node2", "node3"),
 		eps: eps, nodes: map[string]*node{}, state: state}
 	h.obs = testutil.Client(t, eps[0], eps[1:]...)
 	h.host = h.serveHost(t)
@@ -779,8 +779,8 @@ func (h *harness) startAll() {
 func TestPreferredMemberWinsAndOnlyOneRuns(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.holdOne("asus", 3*time.Second)
+	h.waitRunning("node1", 10*time.Second)
+	h.holdOne("node1", 3*time.Second)
 }
 
 func (h *harness) holdOne(want string, d time.Duration) {
@@ -795,16 +795,16 @@ func (h *harness) holdOne(want string, d time.Duration) {
 func TestGracefulShutdownHandsOver(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.nodes["asus"].cancel()
-	<-h.nodes["asus"].done
-	if on := h.sim.runningOn(); len(on) != 0 && on[0] == "asus" {
-		t.Fatal("asus still running after a graceful shutdown")
+	h.waitRunning("node1", 10*time.Second)
+	h.nodes["node1"].cancel()
+	<-h.nodes["node1"].done
+	if on := h.sim.runningOn(); len(on) != 0 && on[0] == "node1" {
+		t.Fatal("node1 still running after a graceful shutdown")
 	}
-	took := h.waitRunning("dell", 10*time.Second)
+	took := h.waitRunning("node2", 10*time.Second)
 	t.Logf("handover took %s", took)
-	if st := h.memberStates()["asus"]; st.State != coord.Stopped {
-		t.Fatalf("asus member state %+v, want stopped", st)
+	if st := h.memberStates()["node1"]; st.State != coord.Stopped {
+		t.Fatalf("node1 member state %+v, want stopped", st)
 	}
 }
 
@@ -814,15 +814,15 @@ func TestGracefulShutdownHandsOver(t *testing.T) {
 func TestCrashedAgentIsFencedViaAPI(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.nodes["asus"].crash()
+	h.waitRunning("node1", 10*time.Second)
+	h.nodes["node1"].crash()
 	if on := h.sim.runningOn(); len(on) != 1 {
 		t.Fatal("crash must leave the workload running")
 	}
-	took := h.waitRunning("dell", 15*time.Second)
+	took := h.waitRunning("node2", 15*time.Second)
 	t.Logf("failover after crash took %s", took)
-	if st := h.memberStates()["asus"]; st.State != coord.Stopped || !strings.Contains(st.Reason, "fenced via Incus API") {
-		t.Fatalf("asus member state %+v, want stopped via API fence", st)
+	if st := h.memberStates()["node1"]; st.State != coord.Stopped || !strings.Contains(st.Reason, "fenced via Incus API") {
+		t.Fatalf("node1 member state %+v, want stopped via API fence", st)
 	}
 }
 
@@ -835,28 +835,28 @@ func TestCrashedAgentIsFencedViaAPI(t *testing.T) {
 func TestLastLookStopsACopyTheFenceCouldNotSee(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Fence.Unverified = config.UnverifiedProceed })
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.listDelay = 2 * time.Second })
-	h.nodes["asus"].crash()
-	h.waitRunning("dell", h.cfg.Fence.UnverifiedWait.D()+20*time.Second)
-	h.holdOne("dell", 2*time.Second)
+	h.waitRunning("node1", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.listDelay = 2 * time.Second })
+	h.nodes["node1"].crash()
+	h.waitRunning("node2", h.cfg.Fence.UnverifiedWait.D()+20*time.Second)
+	h.holdOne("node2", 2*time.Second)
 }
 
 // Agent crash + quick restart (within TTL). conch has no lease resume
-// (Andrey's Q3 decision: accept it): the restarted agent stops the orphaned
+// (accepted): the restarted agent stops the orphaned
 // copy at startup, and the office comes back after the dead term's lease
-// expires. asus, queued with no campaign delay, wins it again. Never two.
+// expires. node1, queued with no campaign delay, wins it again. Never two.
 func TestRestartWithinTTLRecoversWithoutOverlap(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.nodes["asus"].crash()
+	h.waitRunning("node1", 10*time.Second)
+	h.nodes["node1"].crash()
 	time.Sleep(500 * time.Millisecond)
-	h.start("asus", nil)
+	h.start("node1", nil)
 	h.waitRunning("", 3*time.Second) // the startup fence stopped the orphan
-	took := h.waitRunning("asus", 2*h.cfg.Lease.TTL.D()+10*time.Second)
-	t.Logf("asus running again %s after its restart", took)
-	h.holdOne("asus", 2*time.Second)
+	took := h.waitRunning("node1", 2*h.cfg.Lease.TTL.D()+10*time.Second)
+	t.Logf("node1 running again %s after its restart", took)
+	h.holdOne("node1", 2*time.Second)
 }
 
 // The leader is partitioned from everything. It must fence itself (Incus
@@ -866,27 +866,27 @@ func TestRestartWithinTTLRecoversWithoutOverlap(t *testing.T) {
 func TestPartitionedLeaderSelfFences_ProceedPolicy(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Fence.Unverified = config.UnverifiedProceed })
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	t0 := time.Now()
-	h.partition("asus", true)
+	h.partition("node1", true)
 	h.waitRunning("", 6*time.Second)
 	selfFenced := time.Since(t0)
-	took := h.waitRunning("dell", 20*time.Second)
-	t.Logf("self-fence after %s; dell running %s after partition", selfFenced, time.Since(t0))
+	took := h.waitRunning("node2", 20*time.Second)
+	t.Logf("self-fence after %s; node2 running %s after partition", selfFenced, time.Since(t0))
 	if selfFenced > h.cfg.Lease.TTL.D() {
 		t.Fatalf("self-fence took %s, longer than the TTL", selfFenced)
 	}
 	_ = took
-	// Healing: asus comes back as a follower and reports itself stopped.
-	h.partition("asus", false)
+	// Healing: node1 comes back as a follower and reports itself stopped.
+	h.partition("node1", false)
 	deadline := time.Now().Add(10 * time.Second)
-	for h.memberStates()["asus"].State != coord.Stopped {
+	for h.memberStates()["node1"].State != coord.Stopped {
 		if time.Now().After(deadline) {
-			t.Fatalf("asus never reported itself stopped: %+v", h.memberStates()["asus"])
+			t.Fatalf("node1 never reported itself stopped: %+v", h.memberStates()["node1"])
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	h.holdOne("dell", 2*time.Second)
+	h.holdOne("node2", 2*time.Second)
 }
 
 // A member whose self chain is empty (e.g. a VM with no Incus-free kill)
@@ -900,11 +900,11 @@ func TestNoVerifiedSelfFence_ProceedPolicyStillBlocks(t *testing.T) {
 		c.Fences.Self = &[]config.FenceStep{}
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.partition("asus", true)
-	h.holdOne("asus", h.cfg.Fence.UnverifiedWait.D()+h.cfg.Lease.TTL.D()+2*time.Second)
-	if !h.memberStates()["asus"].Caps.NoVerifiedSelfFence {
-		t.Fatal("asus did not advertise NoVerifiedSelfFence")
+	h.waitRunning("node1", 10*time.Second)
+	h.partition("node1", true)
+	h.holdOne("node1", h.cfg.Fence.UnverifiedWait.D()+h.cfg.Lease.TTL.D()+2*time.Second)
+	if !h.memberStates()["node1"].Caps.NoVerifiedSelfFence {
+		t.Fatal("node1 did not advertise NoVerifiedSelfFence")
 	}
 }
 
@@ -913,36 +913,36 @@ func TestNoVerifiedSelfFence_ProceedPolicyStillBlocks(t *testing.T) {
 func TestPartitionedLeader_BlockPolicyWaitsForTheMember(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.partition("asus", true)
+	h.waitRunning("node1", 10*time.Second)
+	h.partition("node1", true)
 	h.waitRunning("", 6*time.Second)
 	h.holdNobody(8 * time.Second)
-	h.partition("asus", false)
-	took := h.waitRunning("dell", 15*time.Second)
-	t.Logf("dell started %s after the partition healed", took)
+	h.partition("node1", false)
+	took := h.waitRunning("node2", 15*time.Second)
+	t.Logf("node2 started %s after the partition healed", took)
 }
 
 // Under policy=block, an operator fence-ack unblocks a failover.
 func TestFenceAckUnblocks(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.partition("asus", true)
+	h.waitRunning("node1", 10*time.Second)
+	h.partition("node1", true)
 	h.waitRunning("", 6*time.Second)
 	h.holdNobody(3 * time.Second)
-	// The operator acks once a new leader is blocked on asus: before that,
-	// asus's lease is still live and the ack is (rightly) refused.
-	for deadline := time.Now().Add(2 * h.cfg.Lease.TTL.D()); h.leader() == "asus" || h.leader() == ""; time.Sleep(100 * time.Millisecond) {
+	// The operator acks once a new leader is blocked on node1: before that,
+	// node1's lease is still live and the ack is (rightly) refused.
+	for deadline := time.Now().Add(2 * h.cfg.Lease.TTL.D()); h.leader() == "node1" || h.leader() == ""; time.Sleep(100 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatalf("the office never left asus (leader %q)", h.leader())
+			t.Fatalf("the office never left node1 (leader %q)", h.leader())
 		}
 	}
 	h.holdNobody(time.Second) // blocked: still nobody runs
 	co := coord.New(h.obs, h.cfg.EtcdPrefix, time.Second)
-	if err := co.AckFenced(context.Background(), "asus", "operator:test"); err != nil {
+	if err := co.AckFenced(context.Background(), "node1", "operator:test"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 10*time.Second)
+	h.waitRunning("node2", 10*time.Second)
 }
 
 // The partitioned leader cannot stop its workload at all (Incus and
@@ -951,21 +951,21 @@ func TestFenceAckUnblocks(t *testing.T) {
 func TestSelfFenceFailure_BlockPolicyHolds(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.stopFail, m.killFail = true, true })
-	h.partition("asus", true)
-	h.holdOne("asus", 10*time.Second)
-	if ok, why := h.nodes["asus"].agent.Fit(); ok {
-		t.Fatal("asus still reports fit although its stop failed past the deadline")
+	h.waitRunning("node1", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.stopFail, m.killFail = true, true })
+	h.partition("node1", true)
+	h.holdOne("node1", 10*time.Second)
+	if ok, why := h.nodes["node1"].agent.Fit(); ok {
+		t.Fatal("node1 still reports fit although its stop failed past the deadline")
 	} else {
-		t.Logf("asus unfit: %s", why)
+		t.Logf("node1 unfit: %s", why)
 	}
 }
 
 // The same unstoppable, partitioned leader under policy=block, but with a
 // power fence (an exec peer fence) in the chain: the new leader runs it, and
 // starts only once it has confirmed. The power-off is simulated by the test
-// flipping asus's instance to stopped when the command asks for it.
+// flipping node1's instance to stopped when the command asks for it.
 func TestExecPeerFence_PowerOffUnblocksFailover(t *testing.T) {
 	dir := t.TempDir()
 	requested, off := filepath.Join(dir, "requested"), filepath.Join(dir, "off")
@@ -984,95 +984,95 @@ func TestExecPeerFence_PowerOffUnblocksFailover(t *testing.T) {
 		}
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.stopFail, m.killFail = true, true })
-	h.partition("asus", true)
+	h.waitRunning("node1", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.stopFail, m.killFail = true, true })
+	h.partition("node1", true)
 	t0 := time.Now()
 
-	// The "power strip": cut asus when the fence asks for it.
+	// The "power strip": cut node1 when the fence asks for it.
 	go func() {
 		for time.Since(t0) < 30*time.Second {
-			if b, err := os.ReadFile(requested); err == nil && strings.Contains(string(b), "asus") {
-				h.sim.set("asus", func(m *simMember) { m.running = false })
-				_ = os.WriteFile(off, []byte("asus\n"), 0o644)
+			if b, err := os.ReadFile(requested); err == nil && strings.Contains(string(b), "node1") {
+				h.sim.set("node1", func(m *simMember) { m.running = false })
+				_ = os.WriteFile(off, []byte("node1\n"), 0o644)
 				return
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
 
-	took := h.waitRunning("dell", 30*time.Second)
-	t.Logf("dell running %s after the partition (power fence, policy=block)", took)
-	if st := h.memberStates()["asus"]; st.State != coord.Stopped || !strings.Contains(st.Reason, "exec") {
-		t.Fatalf("asus record %+v, want stopped via exec", st)
+	took := h.waitRunning("node2", 30*time.Second)
+	t.Logf("node2 running %s after the partition (power fence, policy=block)", took)
+	if st := h.memberStates()["node1"]; st.State != coord.Stopped || !strings.Contains(st.Reason, "exec") {
+		t.Fatalf("node1 record %+v, want stopped via exec", st)
 	}
 }
 
-// asus's cgroupfs hides the payload cgroup of what it runs. Right after its
+// node1's cgroupfs hides the payload cgroup of what it runs. Right after its
 // first start the agent must notice that Incus and cgroupfs disagree and give
 // the term up instead of running a copy its own checks cannot see; another
 // member takes over. (Preflight passes: nothing runs yet.)
 func TestUnrecognisedCgroupLayoutAfterStartGivesUp(t *testing.T) {
 	h := newHarness(t, nil)
-	h.sim.set("asus", func(m *simMember) { m.hideCgroup = true })
+	h.sim.set("node1", func(m *simMember) { m.hideCgroup = true })
 	h.startAll()
-	took := h.waitRunning("dell", 20*time.Second)
-	t.Logf("dell running %s after start; asus refused its term", took)
-	if on := h.sim.runningOn(); len(on) != 1 || on[0] != "dell" {
-		t.Fatalf("running on %v, want only dell", on)
+	took := h.waitRunning("node2", 20*time.Second)
+	t.Logf("node2 running %s after start; node1 refused its term", took)
+	if on := h.sim.runningOn(); len(on) != 1 || on[0] != "node2" {
+		t.Fatalf("running on %v, want only node2", on)
 	}
 }
 
-// asus's workload dies right after `up`, while Incus still lists it Running
+// node1's workload dies right after `up`, while Incus still lists it Running
 // for a moment, so cgroupfs and Incus disagree exactly as with an unknown
-// cgroup layout. That is a start failure, not a layout problem: asus must retry
+// cgroup layout. That is a start failure, not a layout problem: node1 must retry
 // its start in the same term and lead, not give the office up for an hour with
-// a "misplaced" alert (asus, 2026-10-18 08:15:16).
+// a "misplaced" alert (node1, 2026-10-18 08:15:16).
 func TestWorkloadDyingAtStartIsNotALayoutError(t *testing.T) {
 	h := newHarness(t, nil)
-	h.sim.set("asus", func(m *simMember) { m.dieAfterUp, m.staleLists = 1, 1 })
+	h.sim.set("node1", func(m *simMember) { m.dieAfterUp, m.staleLists = 1, 1 })
 	h.startAll()
-	took := h.waitRunning("asus", 20*time.Second)
-	t.Logf("asus running %s after start (its first start's workload died)", took)
-	if on := h.sim.runningOn(); len(on) != 1 || on[0] != "asus" {
-		t.Fatalf("running on %v, want only asus", on)
+	took := h.waitRunning("node1", 20*time.Second)
+	t.Logf("node1 running %s after start (its first start's workload died)", took)
+	if on := h.sim.runningOn(); len(on) != 1 || on[0] != "node1" {
+		t.Fatalf("running on %v, want only node1", on)
 	}
 }
 
-// dell runs a different lease TTL from asus and rpi5. Nobody may campaign
+// node2 runs a different lease TTL from node1 and node3. Nobody may campaign
 // while a live registration disagrees: a leader fencing a peer with another
-// TTL would wait the wrong amount of time. Once dell comes back with the
+// TTL would wait the wrong amount of time. Once node2 comes back with the
 // agreed config, the service starts.
 func TestConfigSkewRefusesToCampaign(t *testing.T) {
 	h := newHarness(t, nil)
-	h.nodeCfg = map[string]func(*config.Config){"dell": func(c *config.Config) { c.Lease.TTL = config.Duration(6 * time.Second) }}
+	h.nodeCfg = map[string]func(*config.Config){"node2": func(c *config.Config) { c.Lease.TTL = config.Duration(6 * time.Second) }}
 	h.startAll()
 	h.holdNobody(8 * time.Second)
-	// dell is restarted with the agreed config; its old registration lapses
+	// node2 is restarted with the agreed config; its old registration lapses
 	// with its lease.
-	h.nodes["dell"].crash()
+	h.nodes["node2"].crash()
 	h.nodeCfg = nil
-	h.start("dell", nil)
-	took := h.waitRunning("asus", 20*time.Second)
-	t.Logf("asus running %s after dell came back with the agreed config", took)
+	h.start("node2", nil)
+	took := h.waitRunning("node1", 20*time.Second)
+	t.Logf("node1 running %s after node2 came back with the agreed config", took)
 }
 
-// dell starts something else (another compose file mid-rollout, here other
+// node2 starts something else (another compose file mid-rollout, here other
 // up args) but agrees on everything fences rely on. That must not hold the
-// office vacant: asus leads at once, and the skew is only warned about
+// office vacant: node1 leads at once, and the skew is only warned about
 // (mqtt-ha 2026-10-20: a comment-only compose edit kept MQTT down ~3.5 min).
 func TestStartSkewOnlyWarns(t *testing.T) {
 	h := newHarness(t, nil)
-	h.nodeCfg = map[string]func(*config.Config){"dell": func(c *config.Config) { c.Start.UpArgs = []string{"--rollout"} }}
+	h.nodeCfg = map[string]func(*config.Config){"node2": func(c *config.Config) { c.Start.UpArgs = []string{"--rollout"} }}
 	h.startAll()
-	took := h.waitRunning("asus", 10*time.Second)
-	t.Logf("asus running %s with dell on another start config", took)
-	a := h.nodes["asus"].agent
+	took := h.waitRunning("node1", 10*time.Second)
+	t.Logf("node1 running %s with node2 on another start config", took)
+	a := h.nodes["node1"].agent
 	a.mu.Lock()
 	warned := a.startSkewAlerted
 	a.mu.Unlock()
-	if !strings.Contains(warned, "start skew: dell") {
-		t.Fatalf("no start-skew warning on asus (got %q)", warned)
+	if !strings.Contains(warned, "start skew: node2") {
+		t.Fatalf("no start-skew warning on node1 (got %q)", warned)
 	}
 }
 
@@ -1086,37 +1086,37 @@ func TestSelfFenceFailure_WatchdogResets(t *testing.T) {
 		dogs[m] = &simDog{timeout: 3 * time.Second, reboot: true}
 		h.start(m, dogs[m])
 	}
-	h.waitRunning("asus", 10*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.stopFail, m.killFail = true, true })
+	h.waitRunning("node1", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.stopFail, m.killFail = true, true })
 	t0 := time.Now()
-	h.partition("asus", true)
-	took := h.waitRunning("dell", 30*time.Second)
-	t.Logf("dell running %s after partition (watchdog reset of asus: %v)", took, dogs["asus"].fired)
-	if !dogs["asus"].fired {
-		t.Fatal("asus watchdog never fired")
+	h.partition("node1", true)
+	took := h.waitRunning("node2", 30*time.Second)
+	t.Logf("node2 running %s after partition (watchdog reset of node1: %v)", took, dogs["node1"].fired)
+	if !dogs["node1"].fired {
+		t.Fatal("node1 watchdog never fired")
 	}
 	if min := h.cfg.Lease.TTL.D() + 3*time.Second; time.Since(t0) < min {
-		t.Fatalf("dell started after %s, before TTL + watchdog timeout (%s)", time.Since(t0), min)
+		t.Fatalf("node2 started after %s, before TTL + watchdog timeout (%s)", time.Since(t0), min)
 	}
 }
 
 func TestPlannedMove(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	co := coord.New(h.obs, h.cfg.EtcdPrefix, time.Second)
-	if err := co.SetPin(context.Background(), "rpi5"); err != nil {
+	if err := co.SetPin(context.Background(), "node3"); err != nil {
 		t.Fatal(err)
 	}
-	took := h.waitRunning("rpi5", 10*time.Second)
+	took := h.waitRunning("node3", 10*time.Second)
 	t.Logf("move took %s", took)
 	_ = co.SetPin(context.Background(), "")
-	h.holdOne("rpi5", 3*time.Second) // no automatic failback
+	h.holdOne("node3", 3*time.Second) // no automatic failback
 	// The pin made the followers stop their campaigns: withdrawals, not
 	// failures.
 	var withdrawn, other float64
 	var per []string
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	for _, m := range []string{"node1", "node2", "node3"} {
 		w := h.nodes[m].agent.m.Counter("pagurus_conch_exits_total", "result", "withdrawn")
 		o := h.nodes[m].agent.m.Counter("pagurus_conch_exits_total", "result", "other")
 		ok := h.nodes[m].agent.m.Counter("pagurus_conch_exits_total", "result", "ok")
@@ -1131,11 +1131,11 @@ func TestPlannedMove(t *testing.T) {
 func TestUnhealthyLeaderGivesUp(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.unhealthy = true })
-	h.waitRunning("dell", 20*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.unhealthy = false })
-	h.holdOne("dell", 2*time.Second)
+	h.waitRunning("node1", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.unhealthy = true })
+	h.waitRunning("node2", 20*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.unhealthy = false })
+	h.holdOne("node2", 2*time.Second)
 }
 
 // start_period is for a workload that has not answered yet. One that was
@@ -1145,14 +1145,14 @@ func TestUnhealthyLeaderGivesUp(t *testing.T) {
 func TestWorkloadStoppedAfterHealthyRestartsWithinTheStartPeriod(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Health.StartPeriod = config.Duration(30 * time.Second) })
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	for deadline := time.Now().Add(10 * time.Second); h.memberStates()["asus"].Reason != "healthy"; time.Sleep(20 * time.Millisecond) {
+	h.waitRunning("node1", 10*time.Second)
+	for deadline := time.Now().Add(10 * time.Second); h.memberStates()["node1"].Reason != "healthy"; time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
-			t.Fatal("asus never reported healthy")
+			t.Fatal("node1 never reported healthy")
 		}
 	}
-	h.sim.set("asus", func(m *simMember) { m.running = false })
-	took := h.waitRunning("asus", 10*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.running = false })
+	took := h.waitRunning("node1", 10*time.Second)
 	t.Logf("restarted in place %s after the workload stopped", took.Round(100*time.Millisecond))
 }
 
@@ -1160,12 +1160,12 @@ func TestWorkloadStoppedAfterHealthyRestartsWithinTheStartPeriod(t *testing.T) {
 // either: it is restarted without waiting out start_period.
 func TestWorkloadDeadAtStartRestartsWithinTheStartPeriod(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Health.StartPeriod = config.Duration(30 * time.Second) })
-	h.sim.set("asus", func(m *simMember) { m.dieAfterUp = 1 })
+	h.sim.set("node1", func(m *simMember) { m.dieAfterUp = 1 })
 	h.startAll()
-	took := h.waitRunning("asus", 10*time.Second)
-	t.Logf("asus serving %s after start (first start died at once)", took.Round(100*time.Millisecond))
-	if n := h.prepares("asus"); n < 2 {
-		t.Fatalf("asus started %d times, want a restart in place", n)
+	took := h.waitRunning("node1", 10*time.Second)
+	t.Logf("node1 serving %s after start (first start died at once)", took.Round(100*time.Millisecond))
+	if n := h.prepares("node1"); n < 2 {
+		t.Fatalf("node1 started %d times, want a restart in place", n)
 	}
 }
 
@@ -1173,20 +1173,20 @@ func TestWorkloadDeadAtStartRestartsWithinTheStartPeriod(t *testing.T) {
 // cgroup-kill fenced, both leaking the volume's mount refcount) must not
 // starve the third. With a fixed backoff shorter than a failed tenure the
 // poisoned pair took turns for ever: whenever one released, the other was
-// already back and ranked ahead of rpi5.
+// already back and ranked ahead of node3.
 func TestPoisonedPairDoesNotStarveTheThird(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.Health.ReleaseBackoff = config.Duration(1500 * time.Millisecond) })
-	for _, m := range []string{"asus", "dell"} {
+	for _, m := range []string{"node1", "node2"} {
 		h.sim.set(m, func(m *simMember) { m.prepareFail = true })
 	}
 	h.startAll()
-	took := h.waitRunning("rpi5", 60*time.Second)
-	t.Logf("rpi5 serving %s after start", took.Round(100*time.Millisecond))
-	h.holdOne("rpi5", 2*time.Second)
+	took := h.waitRunning("node3", 60*time.Second)
+	t.Logf("node3 serving %s after start", took.Round(100*time.Millisecond))
+	h.holdOne("node3", 2*time.Second)
 }
 
 // The control: the same pair with a fixed backoff (max = base) never lets
-// rpi5 in, which is what made the escalation necessary.
+// node3 in, which is what made the escalation necessary.
 func TestPoisonedPairStarvesTheThirdWithFixedBackoff(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) {
 		c.Health.ReleaseBackoff = config.Duration(1500 * time.Millisecond)
@@ -1194,42 +1194,42 @@ func TestPoisonedPairStarvesTheThirdWithFixedBackoff(t *testing.T) {
 	})
 	// A retryable error: each failed tenure spends its max_restarts, the
 	// tenure length this control was written against.
-	for _, m := range []string{"asus", "dell"} {
+	for _, m := range []string{"node1", "node2"} {
 		h.sim.set(m, func(m *simMember) { m.prepareFail, m.prepareErr = true, retryableStartErr })
 	}
 	h.startAll()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if on := h.sim.runningOn(); len(on) > 0 {
-			t.Fatalf("running on %v: with a fixed backoff the poisoned pair should have starved rpi5", on)
+			t.Fatalf("running on %v: with a fixed backoff the poisoned pair should have starved node3", on)
 		}
 	}
 }
 
 // An `up` that exits non-zero although the instance runs must not cost the
-// term its endpoint (2026-10-14: rpi5 served whoami for a whole term with no
+// term its endpoint (2026-10-14: node3 served whoami for a whole term with no
 // endpoint published) nor an in-place restart.
 func TestStartErrorButRunningPublishesEndpoint(t *testing.T) {
 	h := newHarness(t, nil)
-	h.sim.set("asus", func(m *simMember) { m.upErrRuns = true })
+	h.sim.set("node1", func(m *simMember) { m.upErrRuns = true })
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		ep, err := h.coord().GetEndpoint(context.Background())
-		if err == nil && ep != nil && ep.Member == "asus" {
+		if err == nil && ep != nil && ep.Member == "node1" {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("no endpoint published by asus within 5s (ep=%+v err=%v)", ep, err)
+			t.Fatalf("no endpoint published by node1 within 5s (ep=%+v err=%v)", ep, err)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	h.holdOne("asus", 2*time.Second)
+	h.holdOne("node1", 2*time.Second)
 	h.sim.mu.Lock()
-	prepares := h.sim.m["asus"].prepares
+	prepares := h.sim.m["node1"].prepares
 	h.sim.mu.Unlock()
 	if prepares != 1 {
-		t.Fatalf("asus prepared %d times: a running instance was restarted in place", prepares)
+		t.Fatalf("node1 prepared %d times: a running instance was restarted in place", prepares)
 	}
 }
 
@@ -1240,32 +1240,32 @@ func TestStartErrorButRunningPublishesEndpoint(t *testing.T) {
 // term cost ~135 s in production, every time.
 func TestFailedStartGivesUpWithoutWaitingOutTheStartPeriod(t *testing.T) {
 	// The start period is far above the threshold: under -race on the CI
-	// runner a correct give-up still takes ~3.4 s (1.3 s on nucbox), and a
+	// runner a correct give-up still takes ~3.4 s (1.3 s on ctl), and a
 	// 3 s period with a 3 s threshold failed there on 2026-10-14.
 	h := newHarness(t, func(c *config.Config) { c.Health.StartPeriod = config.Duration(10 * time.Second) })
-	h.sim.set("asus", func(m *simMember) { m.prepareFail, m.prepareErr = true, retryableStartErr })
+	h.sim.set("node1", func(m *simMember) { m.prepareFail, m.prepareErr = true, retryableStartErr })
 	h.startAll()
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		h.sim.mu.Lock()
-		n := h.sim.m["asus"].prepares
+		n := h.sim.m["node1"].prepares
 		h.sim.mu.Unlock()
 		if n > 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("asus never tried to start")
+			t.Fatal("node1 never tried to start")
 		}
 	}
-	took := h.waitRunning("dell", 20*time.Second)
-	t.Logf("dell serving %s after asus's first failed start", took.Round(100*time.Millisecond))
+	took := h.waitRunning("node2", 20*time.Second)
+	t.Logf("node2 serving %s after node1's first failed start", took.Round(100*time.Millisecond))
 	if took > 6*time.Second {
-		t.Fatalf("dell took %s: asus waited out its start period on a start that had failed", took.Round(100*time.Millisecond))
+		t.Fatalf("node2 took %s: node1 waited out its start period on a start that had failed", took.Round(100*time.Millisecond))
 	}
 	h.sim.mu.Lock()
-	n := h.sim.m["asus"].prepares
+	n := h.sim.m["node1"].prepares
 	h.sim.mu.Unlock()
 	if want := h.cfg.Health.MaxRestarts + 1; n != want {
-		t.Fatalf("asus tried %d starts, want %d (1 + max_restarts)", n, want)
+		t.Fatalf("node1 tried %d starts, want %d (1 + max_restarts)", n, want)
 	}
 }
 
@@ -1274,7 +1274,7 @@ func TestFailedStartGivesUpWithoutWaitingOutTheStartPeriod(t *testing.T) {
 const retryableStartErr = "Creating instance: Failed to create mount directory: context deadline exceeded"
 
 // A start that fails on something a retry on this member can't fix gives the
-// office up at once, without spending max_restarts (2026-10-15 drill: rpi5
+// office up at once, without spending max_restarts (2026-10-15 drill: node3
 // spent 42 s on three "address already in use" attempts before releasing).
 func TestNotRetryableStartGivesUpAtOnce(t *testing.T) {
 	for _, e := range []string{
@@ -1283,11 +1283,11 @@ func TestNotRetryableStartGivesUpAtOnce(t *testing.T) {
 	} {
 		t.Run(e[len(e)-20:], func(t *testing.T) {
 			h := newHarness(t, func(c *config.Config) { c.Health.MaxRestarts = 3 })
-			h.sim.set("asus", func(m *simMember) { m.prepareFail, m.prepareErr = true, e })
+			h.sim.set("node1", func(m *simMember) { m.prepareFail, m.prepareErr = true, e })
 			h.startAll()
-			h.waitRunning("dell", 20*time.Second)
-			if n := h.prepares("asus"); n != 1 {
-				t.Fatalf("asus tried %d starts on %q, want 1 (no retries)", n, e)
+			h.waitRunning("node2", 20*time.Second)
+			if n := h.prepares("node1"); n != 1 {
+				t.Fatalf("node1 tried %d starts on %q, want 1 (no retries)", n, e)
 			}
 		})
 	}
@@ -1296,14 +1296,14 @@ func TestNotRetryableStartGivesUpAtOnce(t *testing.T) {
 func TestStrayInstanceOnFollowerIsStopped(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	// Inject a copy on rpi5 behind everyone's back (a human, a stale
+	h.waitRunning("node1", 10*time.Second)
+	// Inject a copy on node3 behind everyone's back (a human, a stale
 	// autostart). The violation is the injected fault itself; what is tested
 	// is that it is removed.
 	h.sim.mu.Lock()
-	h.sim.m["rpi5"].running = true
+	h.sim.m["node3"].running = true
 	h.sim.mu.Unlock()
-	h.waitRunning("asus", 5*time.Second)
+	h.waitRunning("node1", 5*time.Second)
 }
 
 // Two members partitioned: no etcd quorum is not simulated here (single etcd),
@@ -1311,10 +1311,10 @@ func TestStrayInstanceOnFollowerIsStopped(t *testing.T) {
 func TestFollowerPartitionDoesNotDisturbLeader(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.partition("dell", true)
-	h.partition("rpi5", true)
-	h.holdOne("asus", 8*time.Second)
+	h.waitRunning("node1", 10*time.Second)
+	h.partition("node2", true)
+	h.partition("node3", true)
+	h.holdOne("node1", 8*time.Second)
 }
 
 func (h *harness) pulls(m string) int {
@@ -1347,14 +1347,14 @@ func waitRefreshDone(t *testing.T, co *coord.Coord, token string, within time.Du
 func TestRefreshRecreatesOnTheLeaderOnly(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	co := coord.New(h.obs, h.cfg.EtcdPrefix, time.Second)
 	rec, _, _, _, err := co.Leader(context.Background())
 	if err != nil || rec == nil {
 		t.Fatalf("leader: %v %v", rec, err)
 	}
 	before := map[string]int{}
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	for _, m := range []string{"node1", "node2", "node3"} {
 		before[m] = h.prepares(m)
 	}
 	if err := co.PutString(context.Background(), co.RefreshKey(), "t1"); err != nil {
@@ -1362,10 +1362,10 @@ func TestRefreshRecreatesOnTheLeaderOnly(t *testing.T) {
 	}
 	took := waitRefreshDone(t, co, "t1", 20*time.Second)
 	t.Logf("refresh done after %s", took)
-	if h.prepares("asus") != before["asus"]+1 {
-		t.Errorf("asus prepared %d times for one refresh", h.prepares("asus")-before["asus"])
+	if h.prepares("node1") != before["node1"]+1 {
+		t.Errorf("node1 prepared %d times for one refresh", h.prepares("node1")-before["node1"])
 	}
-	for _, m := range []string{"dell", "rpi5"} {
+	for _, m := range []string{"node2", "node3"} {
 		if h.prepares(m) != before[m] {
 			t.Errorf("follower %s prepared on a refresh", m)
 		}
@@ -1374,21 +1374,21 @@ func TestRefreshRecreatesOnTheLeaderOnly(t *testing.T) {
 	if after == nil || after.Epoch != rec.Epoch {
 		t.Errorf("refresh changed the term: %v -> %v", rec, after)
 	}
-	if h.pulls("asus") == 0 {
+	if h.pulls("node1") == 0 {
 		t.Error("the leader recreated without pulling first")
 	}
 	// The followers pull only after the leader reported done.
 	deadline := time.Now().Add(10 * time.Second)
-	for h.pulls("dell") == 0 || h.pulls("rpi5") == 0 {
+	for h.pulls("node2") == 0 || h.pulls("node3") == 0 {
 		if time.Now().After(deadline) {
-			t.Fatalf("followers never pulled after the refresh: dell=%d rpi5=%d", h.pulls("dell"), h.pulls("rpi5"))
+			t.Fatalf("followers never pulled after the refresh: node2=%d node3=%d", h.pulls("node2"), h.pulls("node3"))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	h.holdOne("asus", 3*time.Second)
+	h.holdOne("node1", 3*time.Second)
 	// The same token again is not a new request.
 	time.Sleep(3 * time.Second)
-	if h.prepares("asus") != before["asus"]+1 {
+	if h.prepares("node1") != before["node1"]+1 {
 		t.Error("an applied token was applied again")
 	}
 }
@@ -1402,20 +1402,20 @@ func TestRefreshThatStaysUnhealthyFailsOver(t *testing.T) {
 		c.Health.Failures, c.Health.MaxRestarts = 2, 1
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	co := coord.New(h.obs, h.cfg.EtcdPrefix, time.Second)
-	h.sim.set("asus", func(m *simMember) { m.unhealthy = true }) // the "new image" is bad on asus
+	h.sim.set("node1", func(m *simMember) { m.unhealthy = true }) // the "new image" is bad on node1
 	if err := co.PutString(context.Background(), co.RefreshKey(), "bad"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 60*time.Second)
-	h.sim.set("asus", func(m *simMember) { m.unhealthy = false })
-	h.holdOne("dell", 5*time.Second)
+	h.waitRunning("node2", 60*time.Second)
+	h.sim.set("node1", func(m *simMember) { m.unhealthy = false })
+	h.holdOne("node2", 5*time.Second)
 	if done, _ := co.GetString(context.Background(), co.RefreshDoneKey()); done == "bad" {
 		t.Error("a refresh that failed over was acknowledged")
 	}
-	if h.pulls("dell") != 0 || h.pulls("rpi5") != 0 {
-		t.Errorf("followers pulled a refresh that failed: dell=%d rpi5=%d", h.pulls("dell"), h.pulls("rpi5"))
+	if h.pulls("node2") != 0 || h.pulls("node3") != 0 {
+		t.Errorf("followers pulled a refresh that failed: node2=%d node3=%d", h.pulls("node2"), h.pulls("node3"))
 	}
 }
 
@@ -1425,17 +1425,17 @@ func TestRefreshThatStaysUnhealthyFailsOver(t *testing.T) {
 func TestPinToDeadTargetDoesNotBlockLiveMember(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	if _, err := h.coord().PinFor(context.Background(), "dell", 10*time.Minute); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	if _, err := h.coord().PinFor(context.Background(), "node2", 10*time.Minute); err != nil {
 		t.Fatal(err)
 	}
-	h.nodes["dell"].crash()
-	h.nodes["asus"].crash()
-	took := h.waitRunning("rpi5", 25*time.Second)
-	t.Logf("rpi5 running %s after asus and pinned target dell crashed", took.Round(100*time.Millisecond))
-	h.holdOne("rpi5", 2*time.Second)
-	if got := h.memberStates()["rpi5"]; got.State != coord.MayRun || got.Reason != "healthy" {
-		t.Fatalf("rpi5 member state = %+v, want may-run (healthy)", got)
+	h.nodes["node2"].crash()
+	h.nodes["node1"].crash()
+	took := h.waitRunning("node3", 25*time.Second)
+	t.Logf("node3 running %s after node1 and pinned target node2 crashed", took.Round(100*time.Millisecond))
+	h.holdOne("node3", 2*time.Second)
+	if got := h.memberStates()["node3"]; got.State != coord.MayRun || got.Reason != "healthy" {
+		t.Fatalf("node3 member state = %+v, want may-run (healthy)", got)
 	}
 }
 
@@ -1446,26 +1446,26 @@ func TestRestartBudgetIsPerWindow(t *testing.T) {
 	for _, tc := range []struct {
 		window   time.Duration
 		giveUpTo string
-	}{{3 * time.Second, ""}, {time.Hour, "dell"}} {
+	}{{3 * time.Second, ""}, {time.Hour, "node2"}} {
 		t.Run(tc.window.String(), func(t *testing.T) {
 			h := newHarness(t, func(c *config.Config) { c.Health.RestartWindow = config.Duration(tc.window) })
 			h.startAll()
-			h.waitRunning("asus", 10*time.Second)
+			h.waitRunning("node1", 10*time.Second)
 			for i := range 2 {
-				before := h.prepares("asus")
-				h.sim.set("asus", func(m *simMember) { m.unhealthy = true })
-				for deadline := time.Now().Add(10 * time.Second); h.prepares("asus") == before && h.leader() == "asus"; time.Sleep(20 * time.Millisecond) {
+				before := h.prepares("node1")
+				h.sim.set("node1", func(m *simMember) { m.unhealthy = true })
+				for deadline := time.Now().Add(10 * time.Second); h.prepares("node1") == before && h.leader() == "node1"; time.Sleep(20 * time.Millisecond) {
 					if time.Now().After(deadline) {
-						t.Fatalf("blip %d: asus neither restarted nor gave up", i)
+						t.Fatalf("blip %d: node1 neither restarted nor gave up", i)
 					}
 				}
-				h.sim.set("asus", func(m *simMember) { m.unhealthy = false })
+				h.sim.set("node1", func(m *simMember) { m.unhealthy = false })
 				if i == 0 {
 					time.Sleep(4 * time.Second) // past the short window
 				}
 			}
 			if tc.giveUpTo == "" {
-				h.holdOne("asus", 2*time.Second)
+				h.holdOne("node1", 2*time.Second)
 			} else {
 				h.waitRunning(tc.giveUpTo, 20*time.Second)
 			}

@@ -417,23 +417,23 @@ func (h *harness) epoch() int64 {
 func TestReplicaCleanMove(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
-	if err := h.coord().SetPin(context.Background(), "rpi5"); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
+	if err := h.coord().SetPin(context.Background(), "node3"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("rpi5", 15*time.Second)
+	h.waitRunning("node3", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
-	if old, got := h.stopHead("asus"), h.startHead("rpi5"); got != old {
-		t.Fatalf("rpi5 started from %d, asus stopped at %d: a clean move lost %d writes", got, old, old-got)
+	if old, got := h.stopHead("node1"), h.startHead("node3"); got != old {
+		t.Fatalf("node3 started from %d, node1 stopped at %d: a clean move lost %d writes", got, old, old-got)
 	}
-	h.waitFor("asus pulled from the new leader", 10*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	h.waitFor("node1 pulled from the new leader", 10*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	for _, m := range []string{"node1", "node2", "node3"} {
 		if o := h.orphans(m); len(o) != 0 {
 			t.Errorf("%s orphaned %v after a clean move", m, o)
 		}
 	}
-	h.holdOne("rpi5", time.Second)
+	h.holdOne("node3", time.Second)
 }
 
 // The leader's agent dies, its host stays up: the new leader fences it and
@@ -441,12 +441,12 @@ func TestReplicaCleanMove(t *testing.T) {
 func TestReplicaAgentCrashLosesNothing(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	h.nodes["asus"].crash()
-	h.waitRunning("dell", 20*time.Second)
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started from %d, asus was fenced at %d: lost %d writes", got, old, old-got)
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	h.nodes["node1"].crash()
+	h.waitRunning("node2", 20*time.Second)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started from %d, node1 was fenced at %d: lost %d writes", got, old, old-got)
 	}
 }
 
@@ -455,14 +455,14 @@ func TestReplicaAgentCrashLosesNothing(t *testing.T) {
 func TestReplicaLeaderCrashBetweenSnapshots(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled twice", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.refreshes["dell"] }) >= 2 })
-	dead := h.powerOff("asus")
-	h.waitRunning("dell", 30*time.Second)
-	got := h.startHead("dell")
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled twice", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.refreshes["node2"] }) >= 2 })
+	dead := h.powerOff("node1")
+	h.waitRunning("node2", 30*time.Second)
+	got := h.startHead("node2")
 	lost := dead - got
 	bound := int64((h.cfg.Replicate.Interval.D() + 2*h.cfg.EligibleInterval.D()) / writeTick)
-	t.Logf("asus died at %d, dell started from %d: lost %d writes (bound %d)", dead, got, lost, bound)
+	t.Logf("node1 died at %d, node2 started from %d: lost %d writes (bound %d)", dead, got, lost, bound)
 	if got == 0 || lost < 0 || lost > bound {
 		t.Fatalf("lost %d writes, want 0 < start and loss <= %d (interval + copy)", lost, bound)
 	}
@@ -470,33 +470,33 @@ func TestReplicaLeaderCrashBetweenSnapshots(t *testing.T) {
 
 // §5 "Failover in the middle of a copy": the source dies mid-transfer. The
 // pull fails without changing anything on its target. The new leader is the
-// member with the freshest complete copy: rpi5, whose last pull finished,
-// not dell, whose pull was cut off (the freshest copy leads).
+// member with the freshest complete copy: node3, whose last pull finished,
+// not node2, whose pull was cut off (the freshest copy leads).
 func TestReplicaFailoverMidCopy(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.refreshes["dell"] }) >= 1 })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.refreshes["node2"] }) >= 1 })
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["dell"] = 3 * time.Second
+	h.sim.repl().pullDelay["node2"] = 3 * time.Second
 	h.sim.mu.Unlock()
-	h.waitFor("dell mid-copy", 10*time.Second, func() bool {
+	h.waitFor("node2 mid-copy", 10*time.Second, func() bool {
 		return h.replStat(func(r *simRepl) int {
-			if r.pulling["dell"] {
+			if r.pulling["node2"] {
 				return 1
 			}
 			return 0
 		}) == 1
 	})
-	before := int64(h.replStat(func(r *simRepl) int { return int(r.pulled["dell"]) }))
-	h.powerOff("asus")
-	h.waitFor("the interrupted pull failed", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.failed["dell"] }) > 0 })
-	if got := h.volHead("dell", "data"); got != before {
-		t.Fatalf("dell's volume is at %d after the interrupted pull, its last complete copy was %d", got, before)
+	before := int64(h.replStat(func(r *simRepl) int { return int(r.pulled["node2"]) }))
+	h.powerOff("node1")
+	h.waitFor("the interrupted pull failed", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.failed["node2"] }) > 0 })
+	if got := h.volHead("node2", "data"); got != before {
+		t.Fatalf("node2's volume is at %d after the interrupted pull, its last complete copy was %d", got, before)
 	}
-	h.waitRunning("rpi5", 60*time.Second)
-	if got := h.startHead("rpi5"); got < before {
-		t.Fatalf("rpi5 started from %d, older than dell's last complete copy %d", got, before)
+	h.waitRunning("node3", 60*time.Second)
+	if got := h.startHead("node3"); got < before {
+		t.Fatalf("node3 started from %d, older than node2's last complete copy %d", got, before)
 	}
 }
 
@@ -505,52 +505,54 @@ func TestReplicaFailoverMidCopy(t *testing.T) {
 // a fresh round, so the gap with nothing running is a small final catch-up,
 // not the rest of a big pull (104 s live, tasks/results/pagurus-replica-e2e.md).
 func TestReplicaMoveCopiesBeforeStopping(t *testing.T) {
-	h := newReplHarness(t, replicated(time.Minute))
+	// The handover here takes ~5 s: two pulls and the follower's interval between
+	// them. A limit that close releases early on a slow runner.
+	h := newReplHarness(t, both(replicated(time.Minute), func(c *config.Config) { c.Replicate.CatchupTimeout = config.Duration(30 * time.Second) }))
 	h.sim.mu.Lock()
-	h.sim.repl().perWrite["dell"] = 5 * time.Millisecond // 1 s of writes takes 0.5 s to pull
+	h.sim.repl().perWrite["node2"] = 5 * time.Millisecond // 1 s of writes takes 0.5 s to pull
 	h.sim.mu.Unlock()
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	h.nodes["dell"].crash() // dell falls 6 s behind: its next pull takes ~3 s
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	h.nodes["node2"].crash() // node2 falls 6 s behind: its next pull takes ~3 s
 	time.Sleep(6 * time.Second)
-	h.start("dell", nil)
-	h.waitFor("dell mid-copy", 10*time.Second, func() bool {
+	h.start("node2", nil)
+	h.waitFor("node2 mid-copy", 10*time.Second, func() bool {
 		return h.replStat(func(r *simRepl) int {
-			if r.pulling["dell"] {
+			if r.pulling["node2"] {
 				return 1
 			}
 			return 0
 		}) == 1
 	})
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
 	// Measured in data, not wall time (the takeover's own overhead varies,
-	// ~3x under -race): what dell still had to pull once nothing ran.
+	// ~3x under -race): what node2 still had to pull once nothing ran.
 	var stopped time.Time
 	var atStop int64
 	for end := time.Now().Add(20 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		on := h.sim.runningOn()
-		if slices.Contains(on, "dell") {
+		if slices.Contains(on, "node2") {
 			break
 		}
 		if len(on) == 0 && stopped.IsZero() {
 			stopped = time.Now()
-			atStop = int64(h.replStat(func(r *simRepl) int { return int(r.pulled["dell"]) }))
+			atStop = int64(h.replStat(func(r *simRepl) int { return int(r.pulled["node2"]) }))
 		}
 		if time.Now().After(end) {
-			t.Fatalf("dell never started (running on %v)", on)
+			t.Fatalf("node2 never started (running on %v)", on)
 		}
 	}
 	_ = h.coord().SetPin(context.Background(), "")
-	residual := h.startHead("dell") - atStop
+	residual := h.startHead("node2") - atStop
 	t.Logf("nothing ran for %s; the final catch-up carried %d writes (the backlog was ~600)", time.Since(stopped).Round(time.Millisecond), residual)
 	if residual > 300 {
-		t.Fatalf("the final catch-up carried %d writes: the move stopped the workload before dell had its backlog", residual)
+		t.Fatalf("the final catch-up carried %d writes: the move stopped the workload before node2 had its backlog", residual)
 	}
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started from %d, asus stopped at %d", got, old)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started from %d, node1 stopped at %d", got, old)
 	}
 }
 
@@ -563,19 +565,19 @@ func TestReplicaMoveCopiesBeforeStopping(t *testing.T) {
 func TestReplicaShutdownDrainsBeforeTheHostGoes(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
-	h.nodes["asus"].cancel()
-	<-h.nodes["asus"].done
-	h.sim.set("asus", func(sm *simMember) { sm.online, sm.isolated = false, true }) // the host reboots
-	h.waitRunning("dell", 30*time.Second)
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started from %d, asus stopped at %d: a planned shutdown lost %d writes", got, old, old-got)
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
+	h.nodes["node1"].cancel()
+	<-h.nodes["node1"].done
+	h.sim.set("node1", func(sm *simMember) { sm.online, sm.isolated = false, true }) // the host reboots
+	h.waitRunning("node2", 30*time.Second)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started from %d, node1 stopped at %d: a planned shutdown lost %d writes", got, old, old-got)
 	}
-	h.powerOn("asus")
-	h.waitFor("asus pulled from the new leader", 15*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	if o := h.orphans("asus"); len(o) != 0 {
-		t.Fatalf("asus orphaned %v after a drained shutdown", o)
+	h.powerOn("node1")
+	h.waitFor("node1 pulled from the new leader", 15*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	if o := h.orphans("node1"); len(o) != 0 {
+		t.Fatalf("node1 orphaned %v after a drained shutdown", o)
 	}
 }
 
@@ -590,12 +592,12 @@ func TestReplicaUnrecordedPullIsPublishedWithoutANewRound(t *testing.T) {
 		c.Replicate.MaxStaleness = config.Duration(2 * time.Hour)
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	if _, err := h.obs.Delete(context.Background(), h.coord().ReplicaCopyKey("dell")); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	if _, err := h.obs.Delete(context.Background(), h.coord().ReplicaCopyKey("node2")); err != nil {
 		t.Fatal(err)
 	}
-	h.waitFor("dell re-published its pull", 5*time.Second, func() bool { return h.pulledFromLeader("dell") })
+	h.waitFor("node2 re-published its pull", 5*time.Second, func() bool { return h.pulledFromLeader("node2") })
 }
 
 // A round is all volumes or none: when the second volume's snapshot fails,
@@ -606,20 +608,20 @@ func TestReplicaFailedRoundLeavesNoPartialSnapshot(t *testing.T) {
 		c.Replicate.Volumes = []string{"data", "config"}
 	})
 	h.sim.mu.Lock()
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	for _, m := range []string{"node1", "node2", "node3"} {
 		h.sim.volume(m, "config") // provisioned
 	}
 	h.sim.mu.Unlock()
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
 	src0, _ := h.coord().ReplicaSource(context.Background())
 	h.sim.mu.Lock()
 	h.sim.repl().snapFail["config"] = true
 	h.sim.mu.Unlock()
 	time.Sleep(2 * time.Second) // several 500 ms rounds, all failing
 	h.sim.mu.Lock()
-	data, config := h.sim.volume("asus", "data").names(), h.sim.volume("asus", "config").names()
+	data, config := h.sim.volume("node1", "data").names(), h.sim.volume("node1", "config").names()
 	h.sim.mu.Unlock()
 	if !slices.Equal(data, config) {
 		t.Fatalf("data has %v, config has %v: a failed round left a partial snapshot", data, config)
@@ -632,7 +634,7 @@ func TestReplicaFailedRoundLeavesNoPartialSnapshot(t *testing.T) {
 // twoVolumes provisions "config" next to "data" on every member.
 func twoVolumes(h *harness) {
 	h.sim.mu.Lock()
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	for _, m := range []string{"node1", "node2", "node3"} {
 		h.sim.volume(m, "config")
 	}
 	h.sim.mu.Unlock()
@@ -654,24 +656,24 @@ func multi(maxStale time.Duration) func(*config.Config) {
 // The leader dies unreachable and the first member to win holds an older
 // copy than another live member: it steps aside once so the member with the
 // freshest copy leads. On the rig (2026-10-16) the preferred member started
-// from a 1m55s copy while rpi5 held a fresher one, which then became an orphan.
+// from a 1m55s copy while node3 held a fresher one, which then became an orphan.
 func TestReplicaFailoverPrefersTheFreshestCopy(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
-	h.cfg.Prefer = []string{"dell", "asus", "rpi5"}
+	h.cfg.Prefer = []string{"node2", "node1", "node3"}
 	h.startAll()
-	h.waitRunning("dell", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("asus") && h.pulledFromLeader("rpi5") })
-	h.nodes["asus"].crash() // asus stops pulling: its copy ages
+	h.waitRunning("node2", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node1") && h.pulledFromLeader("node3") })
+	h.nodes["node1"].crash() // node1 stops pulling: its copy ages
 	time.Sleep(3 * time.Second)
-	h.waitFor("rpi5 pulled again", 5*time.Second, func() bool { return h.pulledFromLeader("rpi5") })
-	h.powerOff("dell")
-	h.start("asus", nil) // asus is preferred over rpi5
-	h.waitRunning("rpi5", 60*time.Second)
-	got, copyAt := h.startHead("rpi5"), int64(h.replStat(func(r *simRepl) int { return int(r.pulled["rpi5"]) }))
-	asusCopy := int64(h.replStat(func(r *simRepl) int { return int(r.pulled["asus"]) }))
-	t.Logf("rpi5 started from %d (its copy %d); asus's copy was %d", got, copyAt, asusCopy)
-	if got <= asusCopy {
-		t.Fatalf("rpi5 started from %d, no newer than asus's stale copy %d", got, asusCopy)
+	h.waitFor("node3 pulled again", 5*time.Second, func() bool { return h.pulledFromLeader("node3") })
+	h.powerOff("node2")
+	h.start("node1", nil) // node1 is preferred over node3
+	h.waitRunning("node3", 60*time.Second)
+	got, copyAt := h.startHead("node3"), int64(h.replStat(func(r *simRepl) int { return int(r.pulled["node3"]) }))
+	node1Copy := int64(h.replStat(func(r *simRepl) int { return int(r.pulled["node1"]) }))
+	t.Logf("node3 started from %d (its copy %d); node1's copy was %d", got, copyAt, node1Copy)
+	if got <= node1Copy {
+		t.Fatalf("node3 started from %d, no newer than node1's stale copy %d", got, node1Copy)
 	}
 }
 
@@ -681,24 +683,24 @@ func TestReplicaFailoverPrefersTheFreshestCopy(t *testing.T) {
 func TestReplicaMixedVolumesDoNotStart(t *testing.T) {
 	h := newReplHarness(t, both(proceed, multi(time.Minute)))
 	twoVolumes(h)
-	h.cfg.Prefer = []string{"dell", "asus", "rpi5"}
+	h.cfg.Prefer = []string{"node2", "node1", "node3"}
 	h.startAll()
-	h.waitRunning("dell", 10*time.Second)
-	h.waitFor("asus pulled", 10*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	h.nodes["rpi5"].crash() // rpi5 out of the race
+	h.waitRunning("node2", 10*time.Second)
+	h.waitFor("node1 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	h.nodes["node3"].crash() // node3 out of the race
 	h.sim.mu.Lock()
-	h.sim.repl().refFail["asus/config"] = true // asus's later pulls get data, not config
+	h.sim.repl().refFail["node1/config"] = true // node1's later pulls get data, not config
 	h.sim.mu.Unlock()
 	time.Sleep(2 * time.Second)
-	h.powerOff("dell")
+	h.powerOff("node2")
 	h.holdNobody(20 * time.Second)
-	if v := h.nodes["asus"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
-		t.Fatalf("asus stale_blocked = %v, want 1 (mixed volumes)", v)
+	if v := h.nodes["node1"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
+		t.Fatalf("node1 stale_blocked = %v, want 1 (mixed volumes)", v)
 	}
-	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "asus", By: "test", At: time.Now()}); err != nil {
+	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "node1", By: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("asus", 40*time.Second)
+	h.waitRunning("node1", 40*time.Second)
 }
 
 // Two volumes follow the office together: a clean move loses nothing on
@@ -708,43 +710,43 @@ func TestReplicaMultiVolumeMoveAndOrphan(t *testing.T) {
 	h := newReplHarness(t, both(proceed, multi(time.Minute)))
 	twoVolumes(h)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 15*time.Second)
+	h.waitRunning("node2", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
 	for _, vol := range []string{"data", "config"} {
-		if a, d := h.volHead("asus", vol), h.volHead("dell", vol); d < a {
-			t.Fatalf("%s: dell has %d, asus stopped at %d: the move lost writes", vol, d, a)
+		if a, d := h.volHead("node1", vol), h.volHead("node2", vol); d < a {
+			t.Fatalf("%s: node2 has %d, node1 stopped at %d: the move lost writes", vol, d, a)
 		}
 	}
-	h.waitFor("asus pulled from dell", 10*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	time.Sleep(300 * time.Millisecond) // dell writes past its last round
+	h.waitFor("node1 pulled from node2", 10*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	time.Sleep(300 * time.Millisecond) // node2 writes past its last round
 	at := map[string]int64{}
-	h.sim.set("dell", func(sm *simMember) { sm.online, sm.isolated = false, true })
-	h.nodes["dell"].crash()
+	h.sim.set("node2", func(sm *simMember) { sm.online, sm.isolated = false, true })
+	h.nodes["node2"].crash()
 	for _, vol := range []string{"data", "config"} {
-		at[vol] = h.volHead("dell", vol)
+		at[vol] = h.volHead("node2", vol)
 	}
-	h.sim.set("dell", func(sm *simMember) { sm.running = false })
+	h.sim.set("node2", func(sm *simMember) { sm.running = false })
 	h.waitFor("a new leader runs", 60*time.Second, func() bool { return len(h.sim.runningOn()) == 1 })
-	h.powerOn("dell")
-	h.waitFor("dell pulled from the new leader", 20*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	o := h.orphans("dell")
+	h.powerOn("node2")
+	h.waitFor("node2 pulled from the new leader", 20*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	o := h.orphans("node2")
 	for _, vol := range []string{"data", "config"} {
 		n := 0
 		for name, head := range o {
 			if strings.HasPrefix(name, vol+"-orphaned-") {
 				n++
 				if head != at[vol] {
-					t.Errorf("%s: orphan %s holds %d, dell died at %d", vol, name, head, at[vol])
+					t.Errorf("%s: orphan %s holds %d, node2 died at %d", vol, name, head, at[vol])
 				}
 			}
 		}
 		if n != 1 {
-			t.Errorf("%s: %d orphans on dell, want exactly 1 (%v)", vol, n, o)
+			t.Errorf("%s: %d orphans on node2, want exactly 1 (%v)", vol, n, o)
 		}
 		for name := range o {
 			if strings.HasPrefix(name, vol+"-orphaned-") && !regexp.MustCompile(`^`+vol+`-orphaned-[1-9][0-9]*-[0-9]{8}T[0-9]{9}Z$`).MatchString(name) {
@@ -759,18 +761,18 @@ func TestReplicaMultiVolumeMoveAndOrphan(t *testing.T) {
 func TestReplicaScopedAcceptStale(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(2*time.Second)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
-	h.powerOff("asus")
-	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "rpi5", By: "test", At: time.Now()}); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
+	h.powerOff("node1")
+	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "node3", By: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("rpi5", 60*time.Second)
-	if v := h.nodes["dell"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
-		t.Errorf("dell stale_blocked = %v, want 1: it must not have used rpi5's pass", v)
+	h.waitRunning("node3", 60*time.Second)
+	if v := h.nodes["node2"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
+		t.Errorf("node2 stale_blocked = %v, want 1: it must not have used node3's pass", v)
 	}
 	if a, _ := h.coord().GetAcceptStale(context.Background()); a != nil {
-		t.Fatalf("rpi5's pass still pending after rpi5 started: %+v", a)
+		t.Fatalf("node3's pass still pending after node3 started: %+v", a)
 	}
 }
 
@@ -778,29 +780,29 @@ func TestReplicaScopedAcceptStale(t *testing.T) {
 func TestReplicaPullSpanningAMoveIsNotPublished(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["dell"] = 4 * time.Second
+	h.sim.repl().pullDelay["node2"] = 4 * time.Second
 	h.sim.mu.Unlock()
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	old := h.epoch()
-	h.waitFor("dell mid-copy", 10*time.Second, func() bool {
+	h.waitFor("node2 mid-copy", 10*time.Second, func() bool {
 		return h.replStat(func(r *simRepl) int {
-			if r.pulling["dell"] {
+			if r.pulling["node2"] {
 				return 1
 			}
 			return 0
 		}) == 1
 	})
-	if err := h.coord().SetPin(context.Background(), "rpi5"); err != nil {
+	if err := h.coord().SetPin(context.Background(), "node3"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("rpi5", 15*time.Second)
+	h.waitRunning("node3", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
-	h.waitFor("dell's slow copy ended", 10*time.Second, func() bool {
-		return h.replStat(func(r *simRepl) int { return r.refreshes["dell"] + r.failed["dell"] }) >= 1
+	h.waitFor("node2's slow copy ended", 10*time.Second, func() bool {
+		return h.replStat(func(r *simRepl) int { return r.refreshes["node2"] + r.failed["node2"] }) >= 1
 	})
-	if rc, _ := h.coord().ReplicaCopy(context.Background(), "dell"); rc != nil && rc.SourceEpoch == old {
-		t.Fatalf("dell published a copy from epoch %d that completed after the office moved: %+v", old, rc)
+	if rc, _ := h.coord().ReplicaCopy(context.Background(), "node2"); rc != nil && rc.SourceEpoch == old {
+		t.Fatalf("node2 published a copy from epoch %d that completed after the office moved: %+v", old, rc)
 	}
 }
 
@@ -810,29 +812,29 @@ func TestReplicaPullSpanningAMoveIsNotPublished(t *testing.T) {
 func TestReplicaOldLeaderReturnsOrphaned(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	dead := h.powerOff("asus")
-	h.waitRunning("dell", 30*time.Second)
-	h.powerOn("asus")
-	h.waitFor("asus resynced from dell", 15*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	o := h.orphans("asus")
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	dead := h.powerOff("node1")
+	h.waitRunning("node2", 30*time.Second)
+	h.powerOn("node1")
+	h.waitFor("node1 resynced from node2", 15*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	o := h.orphans("node1")
 	if len(o) != 1 {
-		t.Fatalf("asus orphans %v, want exactly one", o)
+		t.Fatalf("node1 orphans %v, want exactly one", o)
 	}
 	for n, v := range o {
 		if v != dead {
-			t.Fatalf("orphan %s holds %d, asus died at %d", n, v, dead)
+			t.Fatalf("orphan %s holds %d, node1 died at %d", n, v, dead)
 		}
 	}
 	time.Sleep(2 * time.Second) // more rounds: no second orphan
-	if o := h.orphans("asus"); len(o) != 1 {
-		t.Fatalf("asus orphans %v after more rounds, want still one", o)
+	if o := h.orphans("node1"); len(o) != 1 {
+		t.Fatalf("node1 orphans %v after more rounds, want still one", o)
 	}
-	if v := h.nodes["asus"].agent.m.Get("pagurus_orphaned_volumes"); v != 1 {
-		t.Errorf("pagurus_orphaned_volumes on asus = %v, want 1", v)
+	if v := h.nodes["node1"].agent.m.Get("pagurus_orphaned_volumes"); v != 1 {
+		t.Errorf("pagurus_orphaned_volumes on node1 = %v, want 1", v)
 	}
-	for _, m := range []string{"dell", "rpi5"} {
+	for _, m := range []string{"node2", "node3"} {
 		if o := h.orphans(m); len(o) != 0 {
 			t.Errorf("%s orphaned %v", m, o)
 		}
@@ -844,18 +846,18 @@ func TestReplicaOldLeaderReturnsOrphaned(t *testing.T) {
 func TestReplicaStaleGateBlocksUntilAcceptStale(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(2*time.Second)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
-	h.powerOff("asus")
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
+	h.powerOff("node1")
 	h.waitRunning("", 2*time.Second)
 	h.holdNobody(25 * time.Second) // ttl + unverified_wait for each, and each refuses
-	if v := h.nodes["dell"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
-		t.Errorf("pagurus_replica_stale_blocked on dell = %v, want 1", v)
+	if v := h.nodes["node2"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
+		t.Errorf("pagurus_replica_stale_blocked on node2 = %v, want 1", v)
 	}
-	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "dell", By: "test", At: time.Now()}); err != nil {
+	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "node2", By: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 30*time.Second)
+	h.waitRunning("node2", 30*time.Second)
 	if a, _ := h.coord().GetAcceptStale(context.Background()); a != nil {
 		t.Fatalf("accept-stale not consumed: %+v", a)
 	}
@@ -868,21 +870,21 @@ func TestReplicaStaleGateBlocksUntilAcceptStale(t *testing.T) {
 func TestReplicaAcceptStaleSpentByATermThatDidNotNeedIt(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "dell", By: "test", At: time.Now()}); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "node2", By: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 15*time.Second)
+	h.waitRunning("node2", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started from %d, asus stopped at %d: the move did not catch up", got, old)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started from %d, node1 stopped at %d: the move did not catch up", got, old)
 	}
 	if a, _ := h.coord().GetAcceptStale(context.Background()); a != nil {
-		t.Fatalf("accept-stale still pending after dell's term started without it: %+v", a)
+		t.Fatalf("accept-stale still pending after node2's term started without it: %+v", a)
 	}
 }
 
@@ -892,23 +894,23 @@ func TestReplicaAcceptStaleSpentByATermThatDidNotNeedIt(t *testing.T) {
 func TestReplicaPartitionedLeaderWritesBecomeOrphan(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	h.partition("asus", true)
-	h.waitRunning("dell", 30*time.Second)
-	fenced := h.stopHead("asus")
-	if fenced <= h.startHead("dell") {
-		t.Fatalf("asus stopped at %d, dell started from %d: the partition wrote nothing past the last copy?", fenced, h.startHead("dell"))
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	h.partition("node1", true)
+	h.waitRunning("node2", 30*time.Second)
+	fenced := h.stopHead("node1")
+	if fenced <= h.startHead("node2") {
+		t.Fatalf("node1 stopped at %d, node2 started from %d: the partition wrote nothing past the last copy?", fenced, h.startHead("node2"))
 	}
-	h.partition("asus", false)
-	h.waitFor("asus resynced from dell", 20*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	o := h.orphans("asus")
+	h.partition("node1", false)
+	h.waitFor("node1 resynced from node2", 20*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	o := h.orphans("node1")
 	if len(o) != 1 {
-		t.Fatalf("asus orphans %v, want one", o)
+		t.Fatalf("node1 orphans %v, want one", o)
 	}
 	for n, v := range o {
 		if v != fenced {
-			t.Fatalf("orphan %s holds %d, asus self-fenced at %d", n, v, fenced)
+			t.Fatalf("orphan %s holds %d, node1 self-fenced at %d", n, v, fenced)
 		}
 	}
 }
@@ -919,26 +921,26 @@ func TestReplicaPartitionedLeaderWritesBecomeOrphan(t *testing.T) {
 func TestReplicaTwoFailoversBeforeAnyCopy(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["rpi5"] = time.Hour // rpi5 never completes another copy
+	h.sim.repl().pullDelay["node3"] = time.Hour // node3 never completes another copy
 	h.sim.mu.Unlock()
-	asusDead := h.powerOff("asus")
-	h.waitRunning("dell", 30*time.Second)
-	time.Sleep(time.Second) // dell writes and snapshots; rpi5 can't copy any of it
-	dellDead := h.powerOff("dell")
-	h.waitRunning("rpi5", 40*time.Second)
-	if got, from := h.startHead("rpi5"), h.replStat(func(r *simRepl) int { return int(r.pulled["rpi5"]) }); got != int64(from) {
-		t.Fatalf("rpi5 started from %d, its newest copy was %d", got, from)
+	node1Dead := h.powerOff("node1")
+	h.waitRunning("node2", 30*time.Second)
+	time.Sleep(time.Second) // node2 writes and snapshots; node3 can't copy any of it
+	node2Dead := h.powerOff("node2")
+	h.waitRunning("node3", 40*time.Second)
+	if got, from := h.startHead("node3"), h.replStat(func(r *simRepl) int { return int(r.pulled["node3"]) }); got != int64(from) {
+		t.Fatalf("node3 started from %d, its newest copy was %d", got, from)
 	}
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["rpi5"] = 0
+	h.sim.repl().pullDelay["node3"] = 0
 	h.sim.mu.Unlock()
-	h.powerOn("asus")
-	h.powerOn("dell")
-	h.waitFor("asus and dell resynced", 20*time.Second, func() bool { return h.pulledFromLeader("asus") && h.pulledFromLeader("dell") })
-	for m, dead := range map[string]int64{"asus": asusDead, "dell": dellDead} {
+	h.powerOn("node1")
+	h.powerOn("node2")
+	h.waitFor("node1 and node2 resynced", 20*time.Second, func() bool { return h.pulledFromLeader("node1") && h.pulledFromLeader("node2") })
+	for m, dead := range map[string]int64{"node1": node1Dead, "node2": node2Dead} {
 		o := h.orphans(m)
 		if len(o) != 1 {
 			t.Fatalf("%s orphans %v, want one", m, o)
@@ -957,24 +959,24 @@ func TestReplicaTwoFailoversBeforeAnyCopy(t *testing.T) {
 func TestReplicaSlowFirstCopyIsGatedByStaleness(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["dell"] = time.Hour
-	h.sim.repl().pullDelay["rpi5"] = time.Hour
+	h.sim.repl().pullDelay["node2"] = time.Hour
+	h.sim.repl().pullDelay["node3"] = time.Hour
 	h.sim.mu.Unlock()
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	time.Sleep(time.Second)
-	dead := h.powerOff("asus")
+	dead := h.powerOff("node1")
 	h.holdNobody(20 * time.Second)
 	h.sim.mu.Lock()
-	h.sim.repl().pullDelay["dell"], h.sim.repl().pullDelay["rpi5"] = 0, 0
+	h.sim.repl().pullDelay["node2"], h.sim.repl().pullDelay["node3"] = 0, 0
 	h.sim.mu.Unlock()
-	h.powerOn("asus")
-	// Whoever wins now starts from asus's data: asus itself, or a follower
-	// that pulls asus's final state first.
+	h.powerOn("node1")
+	// Whoever wins now starts from node1's data: node1 itself, or a follower
+	// that pulls node1's final state first.
 	var on []string
 	h.waitFor("someone runs", 40*time.Second, func() bool { on = h.sim.runningOn(); return len(on) == 1 })
 	if got := h.startHead(on[0]); got != dead {
-		t.Fatalf("%s started from %d, asus died at %d", on[0], got, dead)
+		t.Fatalf("%s started from %d, node1 died at %d", on[0], got, dead)
 	}
 }
 
@@ -985,13 +987,13 @@ func TestReplicaPreHookRunsBeforeSnapshots(t *testing.T) {
 		c.Replicate.PreHook = &config.Hook{Instance: "svc-1", Command: []string{"sync"}}
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("three snapshot rounds", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.hooks["asus"] }) >= 3 })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("three snapshot rounds", 10*time.Second, func() bool { return h.replStat(func(r *simRepl) int { return r.hooks["node1"] }) >= 3 })
 	h.sim.mu.Lock()
-	n := len(replica.Sorted(h.sim.volume("asus", "data").names()))
+	n := len(replica.Sorted(h.sim.volume("node1", "data").names()))
 	h.sim.mu.Unlock()
 	if n > h.cfg.Replicate.Keep {
-		t.Fatalf("asus keeps %d snapshots, keep is %d", n, h.cfg.Replicate.Keep)
+		t.Fatalf("node1 keeps %d snapshots, keep is %d", n, h.cfg.Replicate.Keep)
 	}
 }
 
@@ -999,11 +1001,11 @@ func TestReplicaPreHookRunsBeforeSnapshots(t *testing.T) {
 func TestReplicaOffMeansNoVolumeCalls(t *testing.T) {
 	h := newReplHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 15*time.Second)
+	h.waitRunning("node2", 15*time.Second)
 	time.Sleep(time.Second)
 	if n := h.replStat(func(r *simRepl) int { return r.calls }); n != 0 {
 		t.Fatalf("%d volume calls without replicate", n)
@@ -1017,9 +1019,9 @@ func TestReplicaOffMeansNoVolumeCalls(t *testing.T) {
 func TestReplicaVolumesStampedBeforeFirstStart(t *testing.T) {
 	h := newReplHarness(t, replicated(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
-	for _, to := range []string{"rpi5", "dell"} {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("both followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
+	for _, to := range []string{"node3", "node2"} {
 		if err := h.coord().SetPin(context.Background(), to); err != nil {
 			t.Fatal(err)
 		}
@@ -1044,20 +1046,20 @@ func TestReplicaVolumesStampedBeforeFirstStart(t *testing.T) {
 // so, marked unverified.
 func TestReplicaStepAsideDoesNotRewaitTheFence(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
-	h.cfg.Prefer = []string{"dell", "asus", "rpi5"}
+	h.cfg.Prefer = []string{"node2", "node1", "node3"}
 	h.startAll()
-	h.waitRunning("dell", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("asus") && h.pulledFromLeader("rpi5") })
-	h.nodes["asus"].crash()
+	h.waitRunning("node2", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node1") && h.pulledFromLeader("node3") })
+	h.nodes["node1"].crash()
 	time.Sleep(3 * time.Second)
-	h.waitFor("rpi5 pulled again", 5*time.Second, func() bool { return h.pulledFromLeader("rpi5") })
-	h.powerOff("dell")
-	h.start("asus", nil)
-	took := h.waitRunning("rpi5", 60*time.Second)
-	st := h.memberStates()["dell"]
-	t.Logf("rpi5 running %s after dell's power-off; dell's record: %s by %s (%s)", took, st.State, st.By, st.Reason)
+	h.waitFor("node3 pulled again", 5*time.Second, func() bool { return h.pulledFromLeader("node3") })
+	h.powerOff("node2")
+	h.start("node1", nil)
+	took := h.waitRunning("node3", 60*time.Second)
+	st := h.memberStates()["node2"]
+	t.Logf("node3 running %s after node2's power-off; node2's record: %s by %s (%s)", took, st.State, st.By, st.Reason)
 	if st.State != coord.Stopped || !strings.Contains(st.Reason, "unverified") {
-		t.Fatalf("dell's record %+v: want stopped, marked unverified, so a later term does not wait again", st)
+		t.Fatalf("node2's record %+v: want stopped, marked unverified, so a later term does not wait again", st)
 	}
 }
 
@@ -1070,13 +1072,13 @@ func TestReplicaStepAsideDoesNotRewaitTheFence(t *testing.T) {
 func TestReplicaCatchUpStopsAPreviousHolderTheFenceCouldNotSee(t *testing.T) {
 	h := newReplHarness(t, both(proceed, replicated(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	h.sim.set("asus", func(m *simMember) { m.listDelay = 2 * time.Second })
-	h.nodes["asus"].crash()
-	h.waitRunning("dell", 40*time.Second)
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started from %d, asus was stopped at %d: lost %d writes", got, old, old-got)
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	h.sim.set("node1", func(m *simMember) { m.listDelay = 2 * time.Second })
+	h.nodes["node1"].crash()
+	h.waitRunning("node2", 40*time.Second)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started from %d, node1 was stopped at %d: lost %d writes", got, old, old-got)
 	}
 }
 
@@ -1117,32 +1119,32 @@ func newInstanceHarness(t *testing.T, mutate func(*config.Config)) *harness {
 func TestReplicaInstanceCleanMove(t *testing.T) {
 	h := newInstanceHarness(t, replicatedInstance(time.Minute))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 15*time.Second)
+	h.waitRunning("node2", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
-	if old, got := h.stopHead("asus"), h.startHead("dell"); got != old {
-		t.Fatalf("dell started vm from %d, asus stopped at %d: a clean move lost %d writes", got, old, old-got)
+	if old, got := h.stopHead("node1"), h.startHead("node2"); got != old {
+		t.Fatalf("node2 started vm from %d, node1 stopped at %d: a clean move lost %d writes", got, old, old-got)
 	}
 	h.sim.mu.Lock()
-	snaps := h.sim.volume("dell", backend.InstanceUnit("vm")).names()
-	_, dataUsed := h.sim.repl().vols["dell"]["data"]
+	snaps := h.sim.volume("node2", backend.InstanceUnit("vm")).names()
+	_, dataUsed := h.sim.repl().vols["node2"]["data"]
 	h.sim.mu.Unlock()
 	if len(replica.Sorted(snaps)) == 0 {
-		t.Fatalf("dell's vm has no pagurus snapshots: %v", snaps)
+		t.Fatalf("node2's vm has no pagurus snapshots: %v", snaps)
 	}
 	if dataUsed {
 		t.Error("a service replicating only an instance touched a volume named data")
 	}
-	for _, m := range []string{"asus", "dell", "rpi5"} {
+	for _, m := range []string{"node1", "node2", "node3"} {
 		if o := h.orphans(m); len(o) != 0 {
 			t.Errorf("%s orphaned %v after a clean move", m, o)
 		}
 	}
-	h.holdOne("dell", time.Second)
+	h.holdOne("node2", time.Second)
 }
 
 // The leader's host dies and every follower's copy of the instance is older
@@ -1150,27 +1152,27 @@ func TestReplicaInstanceCleanMove(t *testing.T) {
 func TestReplicaInstanceStaleFollowerDoesNotStart(t *testing.T) {
 	h := newInstanceHarness(t, both(proceed, replicatedInstance(2*time.Second)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") && h.pulledFromLeader("rpi5") })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") && h.pulledFromLeader("node3") })
 	// The followers hold a real copy (blocked for its age, not for having none).
 	h.sim.mu.Lock()
-	copied := len(replica.Sorted(h.sim.volume("dell", backend.InstanceUnit("vm")).names()))
+	copied := len(replica.Sorted(h.sim.volume("node2", backend.InstanceUnit("vm")).names()))
 	h.sim.mu.Unlock()
 	if copied == 0 {
-		t.Fatal("dell recorded a pull but its vm has no pagurus snapshot")
+		t.Fatal("node2 recorded a pull but its vm has no pagurus snapshot")
 	}
-	h.powerOff("asus")
+	h.powerOff("node1")
 	h.waitRunning("", 2*time.Second)
 	h.holdNobody(25 * time.Second)
-	if v := h.nodes["dell"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
-		t.Errorf("pagurus_replica_stale_blocked on dell = %v, want 1", v)
+	if v := h.nodes["node2"].agent.m.Get("pagurus_replica_stale_blocked"); v != 1 {
+		t.Errorf("pagurus_replica_stale_blocked on node2 = %v, want 1", v)
 	}
-	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "dell", By: "test", At: time.Now()}); err != nil {
+	if err := h.coord().SetAcceptStale(context.Background(), coord.AcceptStale{Member: "node2", By: "test", At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 30*time.Second)
-	if got := h.startHead("dell"); got == 0 {
-		t.Fatal("dell started vm from an empty copy, not its stale one")
+	h.waitRunning("node2", 30*time.Second)
+	if got := h.startHead("node2"); got == 0 {
+		t.Fatal("node2 started vm from an empty copy, not its stale one")
 	}
 }
 
@@ -1181,28 +1183,28 @@ func TestReplicaInstanceStaleFollowerDoesNotStart(t *testing.T) {
 func TestReplicaInstanceOldLeaderReturnsOrphaned(t *testing.T) {
 	h := newInstanceHarness(t, both(proceed, replicatedInstance(time.Minute)))
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
-	dead := h.powerOff("asus")
-	h.waitRunning("dell", 30*time.Second)
-	h.powerOn("asus")
-	h.waitFor("asus resynced from dell", 15*time.Second, func() bool { return h.pulledFromLeader("asus") })
-	o := h.orphans("asus")
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
+	dead := h.powerOff("node1")
+	h.waitRunning("node2", 30*time.Second)
+	h.powerOn("node1")
+	h.waitFor("node1 resynced from node2", 15*time.Second, func() bool { return h.pulledFromLeader("node1") })
+	o := h.orphans("node1")
 	if len(o) != 1 {
-		t.Fatalf("asus orphans %v, want exactly one", o)
+		t.Fatalf("node1 orphans %v, want exactly one", o)
 	}
 	for n, v := range o {
 		if !regexp.MustCompile(`^instance/vm-orphaned-\d+-\d{8}T\d{9}Z$`).MatchString(n) {
 			t.Errorf("orphan %q: want the instance unit vm-orphaned-<epoch>-<UTC>", n)
 		}
 		if v != dead {
-			t.Fatalf("orphan %s holds %d, asus died at %d", n, v, dead)
+			t.Fatalf("orphan %s holds %d, node1 died at %d", n, v, dead)
 		}
 	}
-	if v := h.nodes["asus"].agent.m.Get("pagurus_orphaned_volumes"); v != 1 {
-		t.Errorf("pagurus_orphaned_volumes on asus = %v, want 1", v)
+	if v := h.nodes["node1"].agent.m.Get("pagurus_orphaned_volumes"); v != 1 {
+		t.Errorf("pagurus_orphaned_volumes on node1 = %v, want 1", v)
 	}
-	h.holdOne("dell", 2*time.Second)
+	h.holdOne("node2", 2*time.Second)
 }
 
 // A follower with nothing new to pull lists no snapshots: its etcd record
@@ -1214,17 +1216,17 @@ func TestReplicaQuietFollowerDoesNotList(t *testing.T) {
 		c.Replicate.MaxStaleness = config.Duration(2 * time.Hour)
 	})
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	h.waitFor("dell pulled", 10*time.Second, func() bool { return h.pulledFromLeader("dell") })
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node2 pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node2") })
 	time.Sleep(4 * h.cfg.EligibleInterval.D()) // the first listing after the pull
-	lists := func() int { return h.replStat(func(r *simRepl) int { return r.lists["dell"] }) }
-	age := func() float64 { return h.nodes["dell"].agent.m.Get("pagurus_replica_age_seconds") }
+	lists := func() int { return h.replStat(func(r *simRepl) int { return r.lists["node2"] }) }
+	age := func() float64 { return h.nodes["node2"].agent.m.Get("pagurus_replica_age_seconds") }
 	before, ageBefore := lists(), age()
 	time.Sleep(10 * h.cfg.EligibleInterval.D())
 	if n := lists() - before; n != 0 {
-		t.Errorf("dell listed snapshots %d times in 10 quiet ticks, want 0", n)
+		t.Errorf("node2 listed snapshots %d times in 10 quiet ticks, want 0", n)
 	}
 	if a := age(); a <= ageBefore {
-		t.Errorf("dell's replica age went from %.1fs to %.1fs between rounds, want it rising", ageBefore, a)
+		t.Errorf("node2's replica age went from %.1fs to %.1fs between rounds, want it rising", ageBefore, a)
 	}
 }

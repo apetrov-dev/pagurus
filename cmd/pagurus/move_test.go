@@ -20,7 +20,7 @@ const movePrefix = "/pagurus/v2/svc"
 func moveSetup(t *testing.T) (*config.Config, *clientv3.Client, *coord.Coord) {
 	cli := testutil.Client(t, testutil.Etcd(t))
 	cfg := &config.Config{
-		Members:    []string{"asus", "dell", "rpi5"},
+		Members:    []string{"node1", "node2", "node3"},
 		EtcdPrefix: movePrefix,
 		Etcd:       config.Etcd{OpTimeout: config.Duration(2 * time.Second)},
 	}
@@ -70,17 +70,17 @@ func waitPin(t *testing.T, co *coord.Coord, want string) {
 // campaign, and say why: not hold the office empty until its timeout.
 func TestMoveFailsFastWhenTargetGivesUp(t *testing.T) {
 	cfg, cli, co := moveSetup(t)
-	done := startMove(cfg, cli, context.Background(), "dell", 30*time.Second)
-	waitPin(t, co, "dell")
+	done := startMove(cfg, cli, context.Background(), "node2", 30*time.Second)
+	waitPin(t, co, "node2")
 	time.Sleep(2 * time.Second)
 	released := time.Now()
-	release(t, cli, co, "dell", "start failed: In use")
+	release(t, cli, co, "node2", "start failed: In use")
 	select {
 	case r := <-done:
 		if d := r.at.Sub(released); d > 2*time.Second {
 			t.Errorf("move returned %s after the target gave up, want < 2s", d.Round(time.Millisecond))
 		}
-		if r.err == nil || !strings.Contains(r.err.Error(), "dell gave up: start failed: In use") {
+		if r.err == nil || !strings.Contains(r.err.Error(), "node2 gave up: start failed: In use") {
 			t.Errorf("err = %v, want the target's reason", r.err)
 		}
 	case <-time.After(5 * time.Second):
@@ -95,9 +95,9 @@ func TestMoveFailsFastWhenTargetGivesUp(t *testing.T) {
 // a give-up.
 func TestMoveIgnoresOlderRelease(t *testing.T) {
 	cfg, cli, co := moveSetup(t)
-	release(t, cli, co, "dell", "old")
+	release(t, cli, co, "node2", "old")
 	start := time.Now()
-	r := <-startMove(cfg, cli, context.Background(), "dell", 3*time.Second)
+	r := <-startMove(cfg, cli, context.Background(), "node2", 3*time.Second)
 	if r.err == nil || !strings.Contains(r.err.Error(), "timed out") {
 		t.Errorf("err = %v, want a timeout", r.err)
 	}
@@ -113,15 +113,15 @@ func TestMoveIgnoresOlderRelease(t *testing.T) {
 // move) is not this move's to clear, whichever way this one ends.
 func TestMoveLeavesAnotherPin(t *testing.T) {
 	cfg, cli, co := moveSetup(t)
-	done := startMove(cfg, cli, context.Background(), "dell", 3*time.Second)
-	waitPin(t, co, "dell")
-	if err := co.SetPin(context.Background(), "rpi5"); err != nil {
+	done := startMove(cfg, cli, context.Background(), "node2", 3*time.Second)
+	waitPin(t, co, "node2")
+	if err := co.SetPin(context.Background(), "node3"); err != nil {
 		t.Fatal(err)
 	}
-	release(t, cli, co, "dell", "start failed")
+	release(t, cli, co, "node2", "start failed")
 	<-done
-	if p, _ := co.Pin(context.Background()); p != "rpi5" {
-		t.Errorf("pin %q, want the other move's rpi5 left alone", p)
+	if p, _ := co.Pin(context.Background()); p != "node3" {
+		t.Errorf("pin %q, want the other move's node3 left alone", p)
 	}
 }
 
@@ -130,8 +130,8 @@ func TestMoveLeavesAnotherPin(t *testing.T) {
 func TestMoveInterruptedDropsItsPin(t *testing.T) {
 	cfg, cli, co := moveSetup(t)
 	ctx, cancel := context.WithCancel(context.Background())
-	done := startMove(cfg, cli, ctx, "dell", 30*time.Second)
-	waitPin(t, co, "dell")
+	done := startMove(cfg, cli, ctx, "node2", 30*time.Second)
+	waitPin(t, co, "node2")
 	cancel()
 	select {
 	case <-done:
@@ -147,7 +147,7 @@ func TestMoveInterruptedDropsItsPin(t *testing.T) {
 // every built-in container fence applies to its fallback target (review 6B).
 func TestFenceSelfFallbackTypesForCompose(t *testing.T) {
 	cfg := &config.Config{Start: config.Start{Kind: "compose"}}
-	tg := fence.Target{Member: "asus", Types: fallbackTypes(cfg)}
+	tg := fence.Target{Member: "node1", Types: fallbackTypes(cfg)}
 	for _, f := range []fence.Fence{&fence.IncusStop{}, &fence.CgroupKill{}} {
 		if !f.Applies(tg) {
 			t.Errorf("%s does not apply to the compose fallback %v", f.Kind(), tg.Types)

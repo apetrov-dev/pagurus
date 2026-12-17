@@ -74,7 +74,7 @@ func (f *fakeIncusREST) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case p == "" || p == "/":
 		ok(w, map[string]any{"api_extensions": []string{}, "environment": map[string]any{
-			"server_name": "asus", "server_clustered": true, "architectures": []string{"x86_64"}, "server_version": "7.5.1"}})
+			"server_name": "node1", "server_clustered": true, "architectures": []string{"x86_64"}, "server_version": "7.5.1"}})
 	case parts[0] == "projects" && len(parts) == 1 && r.Method == http.MethodPost:
 		var body struct {
 			Name   string            `json:"name"`
@@ -119,7 +119,7 @@ func (f *fakeIncusREST) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		ok(w, map[string]any{"name": g, "members": m})
 	case parts[0] == "cluster" && len(parts) == 3 && parts[1] == "members":
 		status := "Online"
-		if parts[2] == "dell" {
+		if parts[2] == "node2" {
 			status = "Offline"
 		}
 		ok(w, map[string]any{"server_name": parts[2], "status": status})
@@ -186,7 +186,7 @@ func (f *fakeIncusREST) storage(w http.ResponseWriter, r *http.Request, proj str
 				list = append(list, map[string]any{"name": strings.TrimPrefix(k, key("")), "type": "custom", "location": v.Location})
 			}
 		}
-		list = append(list, map[string]any{"name": "c1", "type": "container", "location": "asus"})
+		list = append(list, map[string]any{"name": "c1", "type": "container", "location": "node1"})
 		ok(w, list)
 	case len(parts) == 4 && r.Method == http.MethodPost:
 		var body struct {
@@ -239,12 +239,12 @@ func serveFakeIncus(t *testing.T) (*fakeIncusREST, *incus.Client) {
 		t.Fatal(err)
 	}
 	f := &fakeIncusREST{
-		projects: map[string]map[string]string{"p-asus": {"restricted.cluster.groups": "host-asus"}},
-		groups:   map[string][]string{"host-asus": {"asus"}},
-		insts: map[string]map[string]*fakeInst{"p-asus": {
-			"web": {Status: "Stopped", Location: "asus", Type: "container", Config: map[string]string{}},
+		projects: map[string]map[string]string{"p-node1": {"restricted.cluster.groups": "host-node1"}},
+		groups:   map[string][]string{"host-node1": {"node1"}},
+		insts: map[string]map[string]*fakeInst{"p-node1": {
+			"web": {Status: "Stopped", Location: "node1", Type: "container", Config: map[string]string{}},
 		}},
-		vols: map[string]*fakeVol{"p-asus/zp/other": {Location: "dell"}},
+		vols: map[string]*fakeVol{"p-node1/zp/other": {Location: "node2"}},
 	}
 	srv := &http.Server{Handler: f, ReadHeaderTimeout: 5 * time.Second}
 	go func() { _ = srv.Serve(ln) }()
@@ -256,7 +256,7 @@ func TestClientServer(t *testing.T) {
 	_, c := serveFakeIncus(t)
 	ctx := context.Background()
 	name, clustered, archs, err := c.Server(ctx)
-	if err != nil || name != "asus" || !clustered || len(archs) != 1 {
+	if err != nil || name != "node1" || !clustered || len(archs) != 1 {
 		t.Fatalf("Server: %q %v %v %v", name, clustered, archs, err)
 	}
 	if v, err := c.ServerVersion(ctx); err != nil || v != "7.5.1" {
@@ -267,26 +267,26 @@ func TestClientServer(t *testing.T) {
 func TestClientReadsAndNotFound(t *testing.T) {
 	_, c := serveFakeIncus(t)
 	ctx := context.Background()
-	if cfg, err := c.ProjectConfig(ctx, "p-asus"); err != nil || cfg["restricted.cluster.groups"] != "host-asus" {
+	if cfg, err := c.ProjectConfig(ctx, "p-node1"); err != nil || cfg["restricted.cluster.groups"] != "host-node1" {
 		t.Fatalf("ProjectConfig: %v %v", cfg, err)
 	}
 	if _, err := c.ProjectConfig(ctx, "p-nope"); !incus.IsNotFound(err) {
 		t.Fatalf("missing project: %v, want a 404", err)
 	}
-	if m, err := c.ClusterGroupMembers(ctx, "host-asus"); err != nil || len(m) != 1 || m[0] != "asus" {
+	if m, err := c.ClusterGroupMembers(ctx, "host-node1"); err != nil || len(m) != 1 || m[0] != "node1" {
 		t.Fatalf("ClusterGroupMembers: %v %v", m, err)
 	}
 	if _, err := c.ClusterGroupMembers(ctx, "host-nope"); !incus.IsNotFound(err) {
 		t.Fatalf("missing group: %v, want a 404", err)
 	}
-	if st, err := c.MemberStatus(ctx, "dell"); err != nil || st != "Offline" {
+	if st, err := c.MemberStatus(ctx, "node2"); err != nil || st != "Offline" {
 		t.Fatalf("MemberStatus: %q %v", st, err)
 	}
-	insts, err := c.Instances(ctx, "p-asus")
-	if err != nil || len(insts) != 1 || insts[0].Name != "web" || insts[0].Location != "asus" || insts[0].Type != "container" {
+	insts, err := c.Instances(ctx, "p-node1")
+	if err != nil || len(insts) != 1 || insts[0].Name != "web" || insts[0].Location != "node1" || insts[0].Type != "container" {
 		t.Fatalf("Instances: %+v %v", insts, err)
 	}
-	addrs, err := c.Addresses(ctx, "p-asus", "web")
+	addrs, err := c.Addresses(ctx, "p-node1", "web")
 	if err != nil || len(addrs["eth0"]) != 1 || addrs["eth0"][0].Address != "10.101.92.7" {
 		t.Fatalf("Addresses: %+v %v", addrs, err)
 	}
@@ -295,36 +295,36 @@ func TestClientReadsAndNotFound(t *testing.T) {
 func TestClientMutations(t *testing.T) {
 	f, c := serveFakeIncus(t)
 	ctx := context.Background()
-	if err := c.Start(ctx, "p-asus", "web"); err != nil {
+	if err := c.Start(ctx, "p-node1", "web"); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
-	if err := c.Stop(ctx, "p-asus", "web", 0, true); err != nil {
+	if err := c.Stop(ctx, "p-node1", "web", 0, true); err != nil {
 		t.Fatalf("Stop: %v", err)
 	}
-	if err := c.SetConfig(ctx, "p-asus", "web", "boot.autostart", "false"); err != nil {
+	if err := c.SetConfig(ctx, "p-node1", "web", "boot.autostart", "false"); err != nil {
 		t.Fatalf("SetConfig: %v", err)
 	}
-	if err := c.SetConfig(ctx, "p-asus", "web", "boot.autostart", "false"); err != nil { // unchanged: no write
+	if err := c.SetConfig(ctx, "p-node1", "web", "boot.autostart", "false"); err != nil { // unchanged: no write
 		t.Fatalf("SetConfig again: %v", err)
 	}
-	if err := c.CreateClusterGroup(ctx, "host-dell", []string{"dell"}); err != nil {
+	if err := c.CreateClusterGroup(ctx, "host-node2", []string{"node2"}); err != nil {
 		t.Fatalf("CreateClusterGroup: %v", err)
 	}
-	if err := c.SetClusterGroupMembers(ctx, "host-dell", []string{"dell", "rpi5"}); err != nil {
+	if err := c.SetClusterGroupMembers(ctx, "host-node2", []string{"node2", "node3"}); err != nil {
 		t.Fatalf("SetClusterGroupMembers: %v", err)
 	}
-	if err := c.CreateProject(ctx, "p-dell", map[string]string{"restricted.cluster.groups": "host-dell"}); err != nil {
+	if err := c.CreateProject(ctx, "p-node2", map[string]string{"restricted.cluster.groups": "host-node2"}); err != nil {
 		t.Fatalf("CreateProject: %v", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if want := []string{"p-asus/web start", "p-asus/web stop force"}; strings.Join(f.stateCall, ",") != strings.Join(want, ",") {
+	if want := []string{"p-node1/web start", "p-node1/web stop force"}; strings.Join(f.stateCall, ",") != strings.Join(want, ",") {
 		t.Fatalf("state calls %v, want %v", f.stateCall, want)
 	}
-	if f.insts["p-asus"]["web"].Config["boot.autostart"] != "false" {
-		t.Fatalf("config %v", f.insts["p-asus"]["web"].Config)
+	if f.insts["p-node1"]["web"].Config["boot.autostart"] != "false" {
+		t.Fatalf("config %v", f.insts["p-node1"]["web"].Config)
 	}
-	if len(f.groups["host-dell"]) != 2 || f.projects["p-dell"]["restricted.cluster.groups"] != "host-dell" {
+	if len(f.groups["host-node2"]) != 2 || f.projects["p-node2"]["restricted.cluster.groups"] != "host-node2" {
 		t.Fatalf("groups %v projects %v", f.groups, f.projects)
 	}
 }
@@ -339,33 +339,33 @@ func TestClientUnreachable(t *testing.T) {
 func TestClientVolumes(t *testing.T) {
 	f, c := serveFakeIncus(t)
 	ctx := context.Background()
-	if err := c.CreateVolume(ctx, "p-asus", "zp", "asus", "data"); err != nil {
+	if err := c.CreateVolume(ctx, "p-node1", "zp", "node1", "data"); err != nil {
 		t.Fatalf("CreateVolume: %v", err)
 	}
-	vs, err := c.Volumes(ctx, "p-asus", "zp", "asus")
+	vs, err := c.Volumes(ctx, "p-node1", "zp", "node1")
 	if err != nil || len(vs) != 1 || vs[0] != "data" {
-		t.Fatalf("Volumes = %v, %v: want only asus's custom volume", vs, err)
+		t.Fatalf("Volumes = %v, %v: want only node1's custom volume", vs, err)
 	}
 	for _, s := range []string{"pagurus-1-20261015T220000000Z", "pagurus-1-20261015T220100000Z"} {
-		if err := c.CreateVolumeSnapshot(ctx, "p-asus", "zp", "asus", "data", s); err != nil {
+		if err := c.CreateVolumeSnapshot(ctx, "p-node1", "zp", "node1", "data", s); err != nil {
 			t.Fatalf("CreateVolumeSnapshot: %v", err)
 		}
 	}
-	if err := c.DeleteVolumeSnapshot(ctx, "p-asus", "zp", "asus", "data", "pagurus-1-20261015T220000000Z"); err != nil {
+	if err := c.DeleteVolumeSnapshot(ctx, "p-node1", "zp", "node1", "data", "pagurus-1-20261015T220000000Z"); err != nil {
 		t.Fatalf("DeleteVolumeSnapshot: %v", err)
 	}
-	snaps, err := c.VolumeSnapshots(ctx, "p-asus", "zp", "asus", "data")
+	snaps, err := c.VolumeSnapshots(ctx, "p-node1", "zp", "node1", "data")
 	if err != nil || len(snaps) != 1 || snaps[0] != "pagurus-1-20261015T220100000Z" {
 		t.Fatalf("VolumeSnapshots = %v, %v", snaps, err)
 	}
-	if _, err := c.VolumeSnapshots(ctx, "p-asus", "zp", "asus", "absent"); !incus.IsNotFound(err) {
+	if _, err := c.VolumeSnapshots(ctx, "p-node1", "zp", "node1", "absent"); !incus.IsNotFound(err) {
 		t.Fatalf("a missing volume: %v, want not found", err)
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, tg := range f.targets {
-		if tg != "asus" {
-			t.Fatalf("a storage call without ?target=asus (%q): member-local pools need it", tg)
+		if tg != "node1" {
+			t.Fatalf("a storage call without ?target=node1 (%q): member-local pools need it", tg)
 		}
 	}
 }

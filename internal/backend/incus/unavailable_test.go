@@ -20,16 +20,16 @@ import (
 // A read Incus does not answer is backend.ErrAPIUnavailable; one it answers
 // with an error is not (the agent holds on the first and judges the second).
 func TestReadsMarkAnUnavailableAPI(t *testing.T) {
-	api := fencetest.NewFakeIncus("asus", "dell")
-	api.AddInstance("p-asus", incus.Instance{Name: "web", Status: incus.StatusRunning, Location: "asus", Type: "container"})
+	api := fencetest.NewFakeIncus("node1", "node2")
+	api.AddInstance("p-node1", incus.Instance{Name: "web", Status: incus.StatusRunning, Location: "node1", Type: "container"})
 	d := driver(api)
 	short := func() (context.Context, context.CancelFunc) {
 		return context.WithTimeout(context.Background(), 50*time.Millisecond)
 	}
 	reads := map[string]func(context.Context) error{
-		"List":         func(ctx context.Context) error { _, err := d.List(ctx, "asus"); return err },
-		"IPv4":         func(ctx context.Context) error { _, err := d.IPv4(ctx, "asus", "web"); return err },
-		"MemberOnline": func(ctx context.Context) error { _, err := d.MemberOnline(ctx, "dell"); return err },
+		"List":         func(ctx context.Context) error { _, err := d.List(ctx, "node1"); return err },
+		"IPv4":         func(ctx context.Context) error { _, err := d.IPv4(ctx, "node1", "web"); return err },
+		"MemberOnline": func(ctx context.Context) error { _, err := d.MemberOnline(ctx, "node2"); return err },
 	}
 	cases := []struct {
 		name  string
@@ -57,8 +57,8 @@ func TestReadsMarkAnUnavailableAPI(t *testing.T) {
 	}
 	// A project the client may not read is refused (403): an answer.
 	api.Hang, api.Err = false, nil
-	api.Forbidden = map[string]bool{"p-asus": true}
-	if _, err := d.List(context.Background(), "asus"); err == nil || errors.Is(err, backend.ErrAPIUnavailable) {
+	api.Forbidden = map[string]bool{"p-node1": true}
+	if _, err := d.List(context.Background(), "node1"); err == nil || errors.Is(err, backend.ErrAPIUnavailable) {
 		t.Errorf("forbidden project: %v, want an error that is not unavailable", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestRealClientTimeoutIsUnavailable(t *testing.T) {
 	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: "/nonexistent", API: incus.NewClient(incus.ClientOptions{Socket: sock})})
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	_, err = d.List(ctx, "asus")
+	_, err = d.List(ctx, "node1")
 	if !errors.Is(err, backend.ErrAPIUnavailable) {
 		t.Fatalf("stalled incusd: %v, want backend.ErrAPIUnavailable", err)
 	}
@@ -99,7 +99,7 @@ func TestRealClientTimeoutIsUnavailable(t *testing.T) {
 
 	// incusd down: nothing listens on the socket.
 	gone := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: "/nonexistent", API: incus.NewClient(incus.ClientOptions{Socket: filepath.Join(dir, "none.socket")})})
-	_, err = gone.List(context.Background(), "asus")
+	_, err = gone.List(context.Background(), "node1")
 	if !errors.Is(err, backend.ErrAPIUnavailable) {
 		t.Fatalf("no incusd: %v, want backend.ErrAPIUnavailable", err)
 	}

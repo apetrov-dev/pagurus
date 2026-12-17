@@ -14,14 +14,14 @@ import (
 	"github.com/apetrov-dev/pagurus/internal/fence/fencetest"
 )
 
-var vmTarget = fence.Target{Member: "asus", Project: "p-asus", Types: []string{"virtual-machine"}}
+var vmTarget = fence.Target{Member: "node1", Project: "p-node1", Types: []string{"virtual-machine"}}
 
 func TestQemuKillContract(t *testing.T) {
 	fencetest.Contract(t, func(t *testing.T, b time.Duration) (fence.Fence, fencetest.Env) {
 		root := t.TempDir()
 		var q *fencetest.Qemu
 		e := fencetest.Env{Target: vmTarget}
-		e.Running = func(t testing.TB) { q = fencetest.FakeQemu(t, root, "p-asus", "vm1") }
+		e.Running = func(t testing.TB) { q = fencetest.FakeQemu(t, root, "p-node1", "vm1") }
 		e.Mutations = func(testing.TB) int {
 			if q != nil && !q.Alive() {
 				return 1
@@ -49,20 +49,20 @@ func TestQemuKillAppliesToVMsOnly(t *testing.T) {
 // not this instance's qemu (PID reuse, a stale file) must never be signalled.
 func TestQemuKillSparesWhatIsNotItsQemu(t *testing.T) {
 	root := t.TempDir()
-	other := fencetest.FakeQemu(t, root, "p-dell", "vm1") // another project's qemu
-	plain := exec.Command("sleep", "1000")                // a reused PID: not qemu at all
+	other := fencetest.FakeQemu(t, root, "p-node2", "vm1") // another project's qemu
+	plain := exec.Command("sleep", "1000")                 // a reused PID: not qemu at all
 	if err := plain.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = plain.Process.Kill(); _, _ = plain.Process.Wait() })
-	dir := filepath.Join(root, "p-asus_vm2")
+	dir := filepath.Join(root, "p-node1_vm2")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "qemu.pid"), []byte(fmt.Sprint(plain.Process.Pid)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	mine := fencetest.FakeQemu(t, root, "p-asus", "vm1")
+	mine := fencetest.FakeQemu(t, root, "p-node1", "vm1")
 
 	res := fence.Chain{fence.QemuKill{B: 2 * time.Second, RunRoot: root}}.Run(context.Background(), vmTarget, nil)
 	if !res.Stopped {

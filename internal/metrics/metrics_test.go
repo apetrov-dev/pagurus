@@ -7,7 +7,7 @@ import (
 )
 
 func TestExposition(t *testing.T) {
-	s := New("web", "asus")
+	s := New("web", "node1")
 	s.Bool("pagurus_role", true)
 	s.SetGauge("pagurus_local_running", 2)
 	s.Inc("pagurus_fence_runs_total", "chain", "peer", "kind", "incus-api-stop", "result", "confirmed")
@@ -19,11 +19,11 @@ func TestExposition(t *testing.T) {
 	out := rec.Body.String()
 	for _, want := range []string{
 		"# TYPE pagurus_role gauge",
-		`pagurus_role{svc="web",member="asus"} 1`,
-		`pagurus_local_running{svc="web",member="asus"} 2`,
+		`pagurus_role{svc="web",member="node1"} 1`,
+		`pagurus_local_running{svc="web",member="node1"} 2`,
 		"# TYPE pagurus_fence_runs_total counter",
-		`pagurus_fence_runs_total{svc="web",member="asus",chain="peer",kind="incus-api-stop",result="confirmed"} 2`,
-		`pagurus_terms_total{svc="web",member="asus"} 1`,
+		`pagurus_fence_runs_total{svc="web",member="node1",chain="peer",kind="incus-api-stop",result="confirmed"} 2`,
+		`pagurus_terms_total{svc="web",member="node1"} 1`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%s", want, out)

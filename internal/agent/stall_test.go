@@ -11,7 +11,7 @@ import (
 )
 
 // The Incus cluster database stalls every API call for 90.0 s on some
-// instance starts (asus 2026-10-21..23, tasks/asus-incusd-api-stall.md). The
+// instance starts (node1 2026-10-21..23, tasks/node1-incusd-api-stall.md). The
 // leader's agent must hold through it: no heartbeat starve (a reboot on a
 // reboot-armed member), no in-place restart of a healthy workload, no
 // failover. These sims run production's timings at 1/stallScale: the test
@@ -33,8 +33,8 @@ func scaledStall(t *testing.T) {
 	t.Cleanup(func() { beatSlack, heartbeatEvery, heartbeatStale, APIUnavailableMax = slack, every, stale, hold })
 }
 
-// stallHarness: three members with armed, reboot-on-expiry watchdogs (dell's
-// shape: systemd acts 30 s after the last pet), asus leading and healthy. repl
+// stallHarness: three members with armed, reboot-on-expiry watchdogs (node2's
+// shape: systemd acts 30 s after the last pet), node1 leading and healthy. repl
 // makes the service replicate like mqtt-ha (a round every minute): its round
 // is the longest Incus call a health iteration makes.
 func stallHarness(t *testing.T, repl bool) (*harness, map[string]*simDog) {
@@ -54,20 +54,20 @@ func stallHarness(t *testing.T, repl bool) (*harness, map[string]*simDog) {
 		dogs[m] = &simDog{timeout: prod(30 * time.Second), reboot: true}
 		h.start(m, dogs[m])
 	}
-	h.waitRunning("asus", 15*time.Second)
+	h.waitRunning("node1", 15*time.Second)
 	// Past the start period, healthy, and (replicating) a few rounds in.
-	h.waitFor("asus healthy", 10*time.Second, func() bool {
-		return h.memberStates()["asus"].Reason == "healthy"
+	h.waitFor("node1 healthy", 10*time.Second, func() bool {
+		return h.memberStates()["node1"].Reason == "healthy"
 	})
 	time.Sleep(prod(time.Minute))
 	return h, dogs
 }
 
-// alignWithRound returns just before asus's next snapshot round, so a freeze
+// alignWithRound returns just before node1's next snapshot round, so a freeze
 // begun now catches the whole round: live, a 90 s freeze always does (mqtt-ha
 // snapshots every minute), and the round's budget is the longest wait.
 func (h *harness) alignWithRound() {
-	m := h.nodes["asus"].agent.m
+	m := h.nodes["node1"].agent.m
 	n := m.Counter("pagurus_replica_snapshots_total", "result", "ok")
 	h.waitFor("a snapshot round", 10*time.Second, func() bool {
 		return m.Counter("pagurus_replica_snapshots_total", "result", "ok") > n
@@ -79,12 +79,12 @@ func (h *harness) freeze(m string, d time.Duration) {
 	h.sim.set(m, func(sm *simMember) { sm.frozenUntil = time.Now().Add(d) })
 }
 
-// noStarve fails if any watchdog fired or went unfit, or asus withheld its
+// noStarve fails if any watchdog fired or went unfit, or node1 withheld its
 // term heartbeat.
 func noStarve(t *testing.T, h *harness, dogs map[string]*simDog) {
 	t.Helper()
-	if n := h.nodes["asus"].agent.m.Counter("pagurus_heartbeat_withheld_total"); n != 0 {
-		t.Errorf("asus withheld its term heartbeat %v times (watchdog-starve)", n)
+	if n := h.nodes["node1"].agent.m.Counter("pagurus_heartbeat_withheld_total"); n != 0 {
+		t.Errorf("node1 withheld its term heartbeat %v times (watchdog-starve)", n)
 	}
 	for m, d := range dogs {
 		d.mu.Lock()
@@ -104,18 +104,18 @@ func TestIncusStall90sHoldsTheTerm(t *testing.T) {
 			if repl {
 				h.alignWithRound()
 			}
-			prep, epoch := h.prepares("asus"), h.epoch()
+			prep, epoch := h.prepares("node1"), h.epoch()
 			freeze := prod(90 * time.Second)
-			h.freeze("asus", freeze)
-			h.holdOne("asus", freeze+prod(30*time.Second))
+			h.freeze("node1", freeze)
+			h.holdOne("node1", freeze+prod(30*time.Second))
 			noStarve(t, h, dogs)
-			if p := h.prepares("asus"); p != prep {
-				t.Errorf("asus recreated its workload %d times during the freeze (restarting workload in place)", p-prep)
+			if p := h.prepares("node1"); p != prep {
+				t.Errorf("node1 recreated its workload %d times during the freeze (restarting workload in place)", p-prep)
 			}
 			if e := h.epoch(); e != epoch {
 				t.Errorf("the office changed hands: epoch %d -> %d", epoch, e)
 			}
-			if n := h.nodes["asus"].agent.m.Counter("pagurus_api_unavailable_total"); n != 1 {
+			if n := h.nodes["node1"].agent.m.Counter("pagurus_api_unavailable_total"); n != 1 {
 				t.Errorf("api unavailable episodes = %v, want 1 (the freeze was not seen as one)", n)
 			}
 		})
@@ -128,16 +128,16 @@ func TestIncusStall90sHoldsTheTerm(t *testing.T) {
 func TestIncusStall200sHoldsUntilTheBound(t *testing.T) {
 	h, dogs := stallHarness(t, true)
 	h.alignWithRound()
-	prep := h.prepares("asus")
+	prep := h.prepares("node1")
 	freeze := prod(200 * time.Second)
 	t0 := time.Now()
-	h.freeze("asus", freeze)
+	h.freeze("node1", freeze)
 	var restartAt time.Duration
 	for time.Since(t0) < freeze+prod(time.Minute) {
-		if restartAt == 0 && h.prepares("asus") != prep {
+		if restartAt == 0 && h.prepares("node1") != prep {
 			restartAt = time.Since(t0)
 		}
-		if on := h.sim.runningOn(); len(on) != 1 || on[0] != "asus" {
+		if on := h.sim.runningOn(); len(on) != 1 || on[0] != "node1" {
 			if time.Since(t0) < APIUnavailableMax {
 				t.Fatalf("running on %v %s into the freeze, before the bound", on, time.Since(t0).Round(time.Millisecond))
 			}
@@ -149,7 +149,7 @@ func TestIncusStall200sHoldsUntilTheBound(t *testing.T) {
 		t.Errorf("restarted in place %s into the freeze, before the %s bound", restartAt, APIUnavailableMax)
 	}
 	noStarve(t, h, dogs)
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 }
 
 // incusd is dead on the leader (every call refused): the term holds for the
@@ -158,10 +158,10 @@ func TestIncusStall200sHoldsUntilTheBound(t *testing.T) {
 func TestIncusDeadEndsTheTermAfterTheBound(t *testing.T) {
 	h, dogs := stallHarness(t, false)
 	t0 := time.Now()
-	h.sim.set("asus", func(sm *simMember) { sm.apiDown = true })
-	h.holdOne("asus", APIUnavailableMax-prod(15*time.Second))
-	took := h.waitRunning("dell", APIUnavailableMax+20*time.Second)
-	t.Logf("dell running %s after asus's incusd died (bound %s)", time.Since(t0).Round(time.Millisecond), APIUnavailableMax)
+	h.sim.set("node1", func(sm *simMember) { sm.apiDown = true })
+	h.holdOne("node1", APIUnavailableMax-prod(15*time.Second))
+	took := h.waitRunning("node2", APIUnavailableMax+20*time.Second)
+	t.Logf("node2 running %s after node1's incusd died (bound %s)", time.Since(t0).Round(time.Millisecond), APIUnavailableMax)
 	_ = took
 	noStarve(t, h, dogs)
 }
@@ -171,12 +171,12 @@ func TestIncusDeadEndsTheTermAfterTheBound(t *testing.T) {
 // hangs on the frozen API until its budget; cgroup.kill needs no Incus.
 func TestIncusStallEtcdLostSelfFencesInTime(t *testing.T) {
 	h, _ := stallHarness(t, false)
-	h.freeze("asus", prod(90*time.Second))
+	h.freeze("node1", prod(90*time.Second))
 	t0 := time.Now()
-	h.nodes["asus"].blackhole(true)
+	h.nodes["node1"].blackhole(true)
 	for len(h.sim.runningOn()) != 0 {
 		if time.Since(t0) > 2*h.cfg.Lease.TTL.D() {
-			t.Fatalf("asus still runs %s after losing etcd", time.Since(t0))
+			t.Fatalf("node1 still runs %s after losing etcd", time.Since(t0))
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
@@ -188,10 +188,10 @@ func TestIncusStallEtcdLostSelfFencesInTime(t *testing.T) {
 	h.sim.mu.Lock()
 	by := strings.Join(h.sim.log, "\n")
 	h.sim.mu.Unlock()
-	if !strings.Contains(by, "cgroup.kill asus") {
-		t.Fatalf("asus was not stopped by its own cgroup.kill:\n%s", by)
+	if !strings.Contains(by, "cgroup.kill node1") {
+		t.Fatalf("node1 was not stopped by its own cgroup.kill:\n%s", by)
 	}
-	h.waitRunning("dell", 30*time.Second)
+	h.waitRunning("node2", 30*time.Second)
 }
 
 // errAPIDown is what a refused Incus socket looks like through the driver.

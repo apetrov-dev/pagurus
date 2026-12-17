@@ -15,19 +15,19 @@ func project(m string) string { return "p-" + m }
 func TestComposeArgv(t *testing.T) {
 	bin := fencetest.FakeBin(t, t.TempDir(), "incus-compose", "")
 	c := start.Compose{Run: incus.Run, Bin: bin.Path, Project: project, File: "/x/compose.yaml", Args: []string{"--env-file", "/x/.env"}, UpArgs: []string{"--detach", "--no-healthd"}}
-	if err := c.CheckStart(context.Background(), "asus"); err != nil {
+	if err := c.CheckStart(context.Background(), "node1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Prepare(context.Background(), "asus"); err != nil {
+	if err := c.Prepare(context.Background(), "node1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Start(context.Background(), "asus"); err != nil {
+	if err := c.Start(context.Background(), "node1"); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{
-		"-p p-asus -f /x/compose.yaml --env-file /x/.env config",
-		"-p p-asus -f /x/compose.yaml --env-file /x/.env up --no-start --recreate --detach --no-healthd",
-		"-p p-asus -f /x/compose.yaml --env-file /x/.env up --detach --no-healthd",
+		"-p p-node1 -f /x/compose.yaml --env-file /x/.env config",
+		"-p p-node1 -f /x/compose.yaml --env-file /x/.env up --no-start --recreate --detach --no-healthd",
+		"-p p-node1 -f /x/compose.yaml --env-file /x/.env up --detach --no-healthd",
 	}
 	if got := bin.Calls(t); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("argv\n got %q\nwant %q", got, want)
@@ -40,10 +40,10 @@ func TestComposePullLeavesHealthdAloneWithoutTheFlag(t *testing.T) {
 	dir := t.TempDir()
 	bin := fencetest.FakeBin(t, dir, "incus-compose", `echo "INCUS_COMPOSE_NO_HEALTHD=$INCUS_COMPOSE_NO_HEALTHD" >> "$0.calls"`)
 	c := start.Compose{Run: incus.Run, Bin: bin.Path, Project: project, File: "/x/compose.yaml"}
-	if err := c.Pull(context.Background(), "asus"); err != nil {
+	if err := c.Pull(context.Background(), "node1"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"-p p-asus -f /x/compose.yaml pull", "INCUS_COMPOSE_NO_HEALTHD=true"}
+	want := []string{"-p p-node1 -f /x/compose.yaml pull", "INCUS_COMPOSE_NO_HEALTHD=true"}
 	if got := bin.Calls(t); strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Fatalf("calls\n got %q\nwant %q", got, want)
 	}
@@ -52,7 +52,7 @@ func TestComposePullLeavesHealthdAloneWithoutTheFlag(t *testing.T) {
 func TestComposeFailurePropagates(t *testing.T) {
 	bin := fencetest.FakeBin(t, t.TempDir(), "incus-compose", "echo boom >&2; exit 2")
 	c := start.Compose{Run: incus.Run, Bin: bin.Path, Project: project, File: "f"}
-	if err := c.Start(context.Background(), "asus"); err == nil || !strings.Contains(err.Error(), "boom") {
+	if err := c.Start(context.Background(), "node1"); err == nil || !strings.Contains(err.Error(), "boom") {
 		t.Fatalf("err %v, want the tool's stderr", err)
 	}
 }
@@ -80,18 +80,18 @@ func TestInstancesStartsOnlyWhatIsNotRunning(t *testing.T) {
 		inst("db", incus.StatusRunning, "container", "false"),
 		inst("tmp", incus.StatusStopped, "container", "false"),
 	}, Names: []string{"web", "db"}}
-	if err := s.CheckStart(context.Background(), "dell"); err != nil {
+	if err := s.CheckStart(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Start(context.Background(), "dell"); err != nil {
+	if err := s.Start(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	if len(started) != 1 || strings.Join(started[0], " ") != "dell web" {
-		t.Fatalf("started %q, want only web on dell (db runs, tmp not selected)", started)
+	if len(started) != 1 || strings.Join(started[0], " ") != "node2 web" {
+		t.Fatalf("started %q, want only web on node2 (db runs, tmp not selected)", started)
 	}
 	started = nil
 	s.L, s.Names = fakeList{inst("web", incus.StatusRunning, "container", "false")}, nil
-	if err := s.Start(context.Background(), "dell"); err != nil || len(started) != 0 {
+	if err := s.Start(context.Background(), "node2"); err != nil || len(started) != 0 {
 		t.Fatalf("all running: err %v started %q, want nothing to do", err, started)
 	}
 }
@@ -108,7 +108,7 @@ func TestInstancesCheckRefuses(t *testing.T) {
 		"autostart unset": {fakeList{inst("web", "Stopped", "container", "")}, nil, "boot.autostart"},
 	} {
 		s := start.Instances{Project: project, L: c.l, Names: c.names}
-		if err := s.CheckStart(context.Background(), "rpi5"); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := s.CheckStart(context.Background(), "node3"); err == nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: err %v, want %q", name, err, c.want)
 		}
 	}
@@ -116,7 +116,7 @@ func TestInstancesCheckRefuses(t *testing.T) {
 
 func TestInstancesAcceptsVMs(t *testing.T) {
 	s := start.Instances{Project: project, L: fakeList{inst("vm", "Stopped", "virtual-machine", "false")}}
-	if err := s.CheckStart(context.Background(), "asus"); err != nil {
+	if err := s.CheckStart(context.Background(), "node1"); err != nil {
 		t.Fatalf("a VM was refused: %v", err)
 	}
 }
@@ -125,10 +125,10 @@ func TestInstancesAcceptsVMs(t *testing.T) {
 func TestComposePrepareAlwaysNoHealthd(t *testing.T) {
 	bin := fencetest.FakeBin(t, t.TempDir(), "incus-compose", "")
 	c := start.Compose{Run: incus.Run, Bin: bin.Path, Project: project, File: "/x/compose.yaml", UpArgs: []string{"--detach"}}
-	if err := c.Prepare(context.Background(), "asus"); err != nil {
+	if err := c.Prepare(context.Background(), "node1"); err != nil {
 		t.Fatal(err)
 	}
-	want := "-p p-asus -f /x/compose.yaml up --no-start --recreate --detach --no-healthd"
+	want := "-p p-node1 -f /x/compose.yaml up --no-start --recreate --detach --no-healthd"
 	if got := bin.Calls(t); len(got) != 1 || got[0] != want {
 		t.Fatalf("argv %q, want %q", got, want)
 	}

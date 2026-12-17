@@ -47,14 +47,14 @@ func TestReleaseBackoffMaxEqualToBaseIsFixed(t *testing.T) {
 func TestPinnedMemberIgnoresItsBackoff(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	a := h.nodes["dell"].agent
+	h.waitRunning("node1", 10*time.Second)
+	a := h.nodes["node2"].agent
 	a.mu.Lock()
 	a.backoffUntil = time.Now().Add(10 * time.Minute)
 	a.mu.Unlock()
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 15*time.Second)
+	h.waitRunning("node2", 15*time.Second)
 	_ = h.coord().SetPin(context.Background(), "")
 }

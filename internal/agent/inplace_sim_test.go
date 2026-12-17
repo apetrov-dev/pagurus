@@ -104,22 +104,22 @@ func TestInPlaceUpgradeKeepsTheTerm(t *testing.T) {
 	for _, m := range h.cfg.Members {
 		h.start(m, &simDog{timeout: 4 * time.Second, reboot: true})
 	}
-	h.waitRunning("asus", 10*time.Second)
-	h.holdOne("asus", 2*time.Second) // healthy, past the start's audits
+	h.waitRunning("node1", 10*time.Second)
+	h.holdOne("node1", 2*time.Second) // healthy, past the start's audits
 	member, epoch, lease := h.office(t)
-	starts := h.sim.startsOn("asus")
+	starts := h.sim.startsOn("node1")
 
-	h.reexec("asus", true)
-	h.holdOne("asus", 3*time.Second)
-	h.reexec("dell", true) // a follower, campaigning
-	h.holdOne("asus", 2*time.Second)
-	h.reexec("asus", true) // the resumed image upgrades again
-	h.holdOne("asus", 4*time.Second)
+	h.reexec("node1", true)
+	h.holdOne("node1", 3*time.Second)
+	h.reexec("node2", true) // a follower, campaigning
+	h.holdOne("node1", 2*time.Second)
+	h.reexec("node1", true) // the resumed image upgrades again
+	h.holdOne("node1", 4*time.Second)
 
 	if m, e, l := h.office(t); m != member || e != epoch || l != lease {
 		t.Fatalf("office %s epoch %d lease %x after the upgrades, was %s %d %x", m, e, l, member, epoch, lease)
 	}
-	if n := h.sim.startsOn("asus"); n != starts {
+	if n := h.sim.startsOn("node1"); n != starts {
 		t.Fatalf("the workload was started again (%d start calls, was %d)", n, starts)
 	}
 	for _, m := range h.cfg.Members {
@@ -128,12 +128,12 @@ func TestInPlaceUpgradeKeepsTheTerm(t *testing.T) {
 		}
 	}
 
-	h.nodes["asus"].cancel()
-	<-h.nodes["asus"].done
-	took := h.waitRunning("dell", 15*time.Second)
+	h.nodes["node1"].cancel()
+	<-h.nodes["node1"].done
+	took := h.waitRunning("node2", 15*time.Second)
 	t.Logf("handover after the upgrades took %s", took)
-	if st := h.memberStates()["asus"]; st.State != coord.Stopped {
-		t.Fatalf("asus member state %+v, want stopped", st)
+	if st := h.memberStates()["node1"]; st.State != coord.Stopped {
+		t.Fatalf("node1 member state %+v, want stopped", st)
 	}
 }
 
@@ -143,20 +143,20 @@ func TestInPlaceUpgradeKeepsTheTerm(t *testing.T) {
 func TestInPlaceUpgradeThatNeverComesBackIsFenced(t *testing.T) {
 	h := newHarness(t, nil)
 	dog := &simDog{timeout: 3 * time.Second, reboot: true}
-	h.start("asus", dog)
-	h.start("dell", &simDog{timeout: 3 * time.Second, reboot: true})
-	h.waitRunning("asus", 10*time.Second)
-	h.holdOne("asus", time.Second)
+	h.start("node1", dog)
+	h.start("node2", &simDog{timeout: 3 * time.Second, reboot: true})
+	h.waitRunning("node1", 10*time.Second)
+	h.holdOne("node1", time.Second)
 
 	began := time.Now()
-	h.reexec("asus", false)
+	h.reexec("node1", false)
 	h.waitRunning("", dog.timeout+2*time.Second)
 	t.Logf("fenced %s after the exec (watchdog %s)", time.Since(began).Round(10*time.Millisecond), dog.timeout)
 	if !dog.hasFired() {
 		t.Fatal("the leader stopped, but not by its watchdog")
 	}
-	took := h.waitRunning("dell", 30*time.Second)
-	t.Logf("dell took over %s later", took)
+	took := h.waitRunning("node2", 30*time.Second)
+	t.Logf("node2 took over %s later", took)
 }
 
 // Gate 3: a request whose config changes a safety hash is not applied in
@@ -165,9 +165,9 @@ func TestInPlaceUpgradeThatNeverComesBackIsFenced(t *testing.T) {
 func TestInPlaceUpgradeWithASafetyChangeRestarts(t *testing.T) {
 	h := newHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
+	h.waitRunning("node1", 10*time.Second)
 	_, epoch, _ := h.office(t)
-	a := h.nodes["asus"].agent
+	a := h.nodes["node1"].agent
 	a.exec = func(string, []string, []string) error {
 		t.Error("exec'd although the safety config changes")
 		return errors.New("no")
@@ -181,13 +181,13 @@ func TestInPlaceUpgradeWithASafetyChangeRestarts(t *testing.T) {
 		}
 	}
 	// What cmdRun does on ErrRestart, then systemd's restart.
-	h.nodes["asus"].cancel()
-	<-h.nodes["asus"].done
-	if st := h.memberStates()["asus"]; st.State != coord.Stopped {
-		t.Fatalf("asus member state %+v, want stopped (released)", st)
+	h.nodes["node1"].cancel()
+	<-h.nodes["node1"].done
+	if st := h.memberStates()["node1"]; st.State != coord.Stopped {
+		t.Fatalf("node1 member state %+v, want stopped (released)", st)
 	}
-	h.start("asus", nil)
-	// A new term, on whichever member wins it (the restarted asus is still
+	h.start("node1", nil)
+	// A new term, on whichever member wins it (the restarted node1 is still
 	// the preferred one).
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		if rec, e, _, _, err := h.leaderEpoch(); err == nil && rec != nil && rec.Member != "" && e != epoch {

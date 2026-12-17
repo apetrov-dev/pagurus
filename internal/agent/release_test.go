@@ -15,11 +15,11 @@ import (
 func TestReleaseStopsGracefullyForStopTimeout(t *testing.T) {
 	h := newHarness(t, func(c *config.Config) { c.StopTimeout = config.Duration(3 * time.Second) })
 	h.startAll()
-	h.waitRunning("asus", 10*time.Second)
-	if err := h.coord().SetPin(context.Background(), "dell"); err != nil {
+	h.waitRunning("node1", 10*time.Second)
+	if err := h.coord().SetPin(context.Background(), "node2"); err != nil {
 		t.Fatal(err)
 	}
-	h.waitRunning("dell", 20*time.Second)
+	h.waitRunning("node2", 20*time.Second)
 	h.sim.mu.Lock()
 	got := slices.Clone(h.sim.graceful)
 	h.sim.mu.Unlock()

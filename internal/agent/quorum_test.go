@@ -26,7 +26,7 @@ func (h *harness) waitSomeone(d time.Duration) string {
 func TestQuorumLossSelfFencesAndNobodyWins(t *testing.T) {
 	h, c := newClusterHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 15*time.Second)
+	h.waitRunning("node1", 15*time.Second)
 	ttl := h.cfg.Lease.TTL.D()
 
 	c.Members[1].Pause()
@@ -46,13 +46,13 @@ func TestQuorumLossSelfFencesAndNobodyWins(t *testing.T) {
 
 // TestQuorumOneMemberUnreachableNoFailover: each etcd member in turn becomes
 // unreachable to every client (its peers still reach it, so quorum holds).
-// The likeliest false failover in production: asus-infra, dell-infra and
-// rpi-infra reboot independently. The leader must keep the office, without a
+// The likeliest false failover in production: node1-infra, node2-infra and
+// another host reboot independently. The leader must keep the office, without a
 // self-fence, throughout.
 func TestQuorumOneMemberUnreachableNoFailover(t *testing.T) {
 	h, c := newClusterHarness(t, nil)
 	h.startAll()
-	h.waitRunning("asus", 15*time.Second)
+	h.waitRunning("node1", 15*time.Second)
 	_, epoch, _, _, err := h.leaderEpoch()
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +60,7 @@ func TestQuorumOneMemberUnreachableNoFailover(t *testing.T) {
 	for _, m := range c.Members {
 		t.Logf("etcd member %s unreachable to clients for %s", m.Name, 3*h.cfg.Lease.TTL.D())
 		m.Client.SetBlackhole(true)
-		h.holdOne("asus", 3*h.cfg.Lease.TTL.D())
+		h.holdOne("node1", 3*h.cfg.Lease.TTL.D())
 		m.Client.SetBlackhole(false)
 	}
 	if _, e, _, _, err := h.leaderEpoch(); err != nil || e != epoch {

@@ -22,7 +22,7 @@ func cgDriver(cg *fencetest.CgroupFS) *incus.Driver {
 
 // runDriver: a driver whose Incus run directory (qemu pidfiles) is runRoot.
 func runDriver(cg *fencetest.CgroupFS, runRoot string) *incus.Driver {
-	return incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, RunRoot: runRoot, API: fencetest.NewFakeIncus("asus")})
+	return incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, RunRoot: runRoot, API: fencetest.NewFakeIncus("node1")})
 }
 
 // TestLocalRunningReadsOnlyThisProjectsPopulatedCgroups: the self-fence's
@@ -30,15 +30,15 @@ func runDriver(cg *fencetest.CgroupFS, runRoot string) *incus.Driver {
 // are not "ours, running".
 func TestLocalRunningReadsOnlyThisProjectsPopulatedCgroups(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
-	cg.Run(t, "p-asus", "db")
-	cg.Run(t, "p-dell", "web") // another member's project
-	cg.Run(t, "p-asus", "gone")
-	cg.SetPopulated(t, "p-asus", "gone", false)
-	if err := os.WriteFile(filepath.Join(cg.Root, "lxc.payload.p-asus_file"), nil, 0o644); err != nil {
+	cg.Run(t, "p-node1", "web")
+	cg.Run(t, "p-node1", "db")
+	cg.Run(t, "p-node2", "web") // another member's project
+	cg.Run(t, "p-node1", "gone")
+	cg.SetPopulated(t, "p-node1", "gone", false)
+	if err := os.WriteFile(filepath.Join(cg.Root, "lxc.payload.p-node1_file"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := cgDriver(cg).LocalRunning("asus")
+	got, err := cgDriver(cg).LocalRunning("node1")
 	if err != nil || !slices.Equal(got, []string{"db", "web"}) {
 		t.Fatalf("LocalRunning = %v %v, want [db web]", got, err)
 	}
@@ -46,31 +46,31 @@ func TestLocalRunningReadsOnlyThisProjectsPopulatedCgroups(t *testing.T) {
 
 func TestLocalRunningRefusesAnUnreadableEventsFile(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
-	if err := os.WriteFile(filepath.Join(cg.Root, "lxc.payload.p-asus_web", "cgroup.events"), []byte("frozen 0\n"), 0o644); err != nil {
+	cg.Run(t, "p-node1", "web")
+	if err := os.WriteFile(filepath.Join(cg.Root, "lxc.payload.p-node1_web", "cgroup.events"), []byte("frozen 0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cgDriver(cg).LocalRunning("asus"); err == nil {
+	if _, err := cgDriver(cg).LocalRunning("node1"); err == nil {
 		t.Fatal("a cgroup.events without populated was taken as an answer")
 	}
-	if _, err := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: filepath.Join(t.TempDir(), "nope"), API: fencetest.NewFakeIncus("asus")}).LocalRunning("asus"); err == nil {
+	if _, err := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: filepath.Join(t.TempDir(), "nope"), API: fencetest.NewFakeIncus("node1")}).LocalRunning("node1"); err == nil {
 		t.Fatal("a missing cgroup root was taken as nothing running")
 	}
 }
 
 func TestKillWritesCgroupKillAndWaits(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
+	cg.Run(t, "p-node1", "web")
 	d := cgDriver(cg)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := d.Kill(ctx, "asus"); err != nil {
+	if err := d.Kill(ctx, "node1"); err != nil {
 		t.Fatal(err)
 	}
-	if !cg.Killed("p-asus", "web") {
+	if !cg.Killed("p-node1", "web") {
 		t.Fatal("cgroup.kill not written")
 	}
-	if left, _ := d.LocalRunning("asus"); len(left) != 0 {
+	if left, _ := d.LocalRunning("node1"); len(left) != 0 {
 		t.Fatalf("still running: %v", left)
 	}
 }
@@ -78,35 +78,35 @@ func TestKillWritesCgroupKillAndWaits(t *testing.T) {
 func TestKillGivesUpAtTheDeadline(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
 	cg.SetKillWorks(false)
-	cg.Run(t, "p-asus", "web")
+	cg.Run(t, "p-node1", "web")
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
-	err := cgDriver(cg).Kill(ctx, "asus")
+	err := cgDriver(cg).Kill(ctx, "node1")
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("Kill = %v, want the deadline", err)
 	}
 }
 
 func TestCheckCgroup2(t *testing.T) {
-	if err := incus.New(incus.Options{CgroupRoot: t.TempDir(), API: fencetest.NewFakeIncus("asus")}).CheckCgroup2(); err == nil {
+	if err := incus.New(incus.Options{CgroupRoot: t.TempDir(), API: fencetest.NewFakeIncus("node1")}).CheckCgroup2(); err == nil {
 		t.Fatal("a plain directory passed as a cgroup2 mount")
 	}
 	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err == nil {
-		if err := incus.New(incus.Options{API: fencetest.NewFakeIncus("asus")}).CheckCgroup2(); err != nil {
+		if err := incus.New(incus.Options{API: fencetest.NewFakeIncus("node1")}).CheckCgroup2(); err != nil {
 			t.Fatalf("the host's cgroup2 mount: %v", err)
 		}
 	}
 }
 
 func TestMemberOnlineAndRunning(t *testing.T) {
-	api := fencetest.NewFakeIncus("asus", "dell")
-	api.Members["dell"] = "Offline"
+	api := fencetest.NewFakeIncus("node1", "node2")
+	api.Members["node2"] = "Offline"
 	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: t.TempDir(), API: api})
-	if on, err := d.MemberOnline(context.Background(), "asus"); err != nil || !on {
-		t.Fatalf("asus: %v %v", on, err)
+	if on, err := d.MemberOnline(context.Background(), "node1"); err != nil || !on {
+		t.Fatalf("node1: %v %v", on, err)
 	}
-	if on, err := d.MemberOnline(context.Background(), "dell"); err != nil || on {
-		t.Fatalf("dell: %v %v", on, err)
+	if on, err := d.MemberOnline(context.Background(), "node2"); err != nil || on {
+		t.Fatalf("node2: %v %v", on, err)
 	}
 	r := incus.Running([]incus.Instance{{Name: "a", Status: incus.StatusRunning}, {Name: "b", Status: incus.StatusStopped}})
 	if !slices.Equal(r, []string{"a"}) {
@@ -150,10 +150,10 @@ func fakeProc(t *testing.T, root string, pid int, argv ...string) {
 // nothing else: not another container's proxy, not other incusd processes.
 func TestKillTakesDownTheKilledContainersProxyDevices(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
-	cg.SetProcs(t, "p-asus", "web", 4100, 4101)
-	cg.Run(t, "p-dell", "web") // not ours: its proxy must live
-	cg.SetProcs(t, "p-dell", "web", 5100)
+	cg.Run(t, "p-node1", "web")
+	cg.SetProcs(t, "p-node1", "web", 4100, 4101)
+	cg.Run(t, "p-node2", "web") // not ours: its proxy must live
+	cg.SetProcs(t, "p-node2", "web", 5100)
 	proc := t.TempDir()
 	fakeProc(t, proc, 900, "incusd", "forkproxy", "--", "1056", "4", "tcp:0.0.0.0:8150", "4100", "3", "tcp:127.0.0.1:80", "", "", "0644")
 	fakeProc(t, proc, 901, "incusd", "forkproxy", "--", "4101", "4", "tcp:127.0.0.1:9000", "1056", "3", "tcp:0.0.0.0:9000", "", "", "0644") // bind=instance
@@ -164,16 +164,16 @@ func TestKillTakesDownTheKilledContainersProxyDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []int
-	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, ProcRoot: proc, API: fencetest.NewFakeIncus("asus"),
+	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, ProcRoot: proc, API: fencetest.NewFakeIncus("node1"),
 		KillPID: func(pid int) error { got = append(got, pid); return nil }})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := d.Kill(ctx, "asus"); err != nil {
+	if err := d.Kill(ctx, "node1"); err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, []int{900, 901}) {
-		t.Fatalf("killed %v, want the two proxies of p-asus_web [900 901]", got)
+		t.Fatalf("killed %v, want the two proxies of p-node1_web [900 901]", got)
 	}
 }
 
@@ -181,15 +181,15 @@ func TestKillTakesDownTheKilledContainersProxyDevices(t *testing.T) {
 // the fence: the workload itself is stopped.
 func TestKillSucceedsWhenProxyCleanupFails(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
-	cg.SetProcs(t, "p-asus", "web", 4100)
+	cg.Run(t, "p-node1", "web")
+	cg.SetProcs(t, "p-node1", "web", 4100)
 	proc := t.TempDir()
 	fakeProc(t, proc, 900, "incusd", "forkproxy", "--", "1056", "4", "tcp:0.0.0.0:8150", "4100", "3", "tcp:127.0.0.1:80")
-	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, ProcRoot: proc, API: fencetest.NewFakeIncus("asus"),
+	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, ProcRoot: proc, API: fencetest.NewFakeIncus("node1"),
 		KillPID: func(int) error { return errors.New("EPERM") }})
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := d.Kill(ctx, "asus"); err != nil {
+	if err := d.Kill(ctx, "node1"); err != nil {
 		t.Fatalf("Kill = %v: a failed proxy cleanup failed the fence", err)
 	}
 }
@@ -200,24 +200,24 @@ func TestKillSucceedsWhenProxyCleanupFails(t *testing.T) {
 // pagurus_local_running read 0 for a leading VM.
 func TestLocalRunningSeesVMs(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
+	cg.Run(t, "p-node1", "web")
 	run := t.TempDir()
-	fencetest.FakeQemu(t, run, "p-asus", "vm")
-	fencetest.FakeQemu(t, run, "p-dell", "vm") // another member's project
+	fencetest.FakeQemu(t, run, "p-node1", "vm")
+	fencetest.FakeQemu(t, run, "p-node2", "vm") // another member's project
 	// A pidfile left pointing at a process that is not qemu (PID reuse).
 	plain := exec.Command("sleep", "1000")
 	if err := plain.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = plain.Process.Kill(); _, _ = plain.Process.Wait() })
-	stale := filepath.Join(run, "p-asus_old")
+	stale := filepath.Join(run, "p-node1_old")
 	if err := os.MkdirAll(stale, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(stale, "qemu.pid"), []byte(strconv.Itoa(plain.Process.Pid)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	got, err := runDriver(cg, run).LocalRunning("asus")
+	got, err := runDriver(cg, run).LocalRunning("node1")
 	if err != nil || !slices.Equal(got, []string{"vm", "web"}) {
 		t.Fatalf("LocalRunning = %v %v, want [vm web]", got, err)
 	}
@@ -228,14 +228,14 @@ func TestLocalRunningSeesVMs(t *testing.T) {
 func TestLocalRunningVMGone(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
 	run := t.TempDir()
-	q := fencetest.FakeQemu(t, run, "p-asus", "vm")
+	q := fencetest.FakeQemu(t, run, "p-node1", "vm")
 	_ = q.Cmd.Process.Kill()
 	for deadline := time.Now().Add(5 * time.Second); q.Alive(); time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("fake qemu did not die")
 		}
 	}
-	got, err := runDriver(cg, run).LocalRunning("asus")
+	got, err := runDriver(cg, run).LocalRunning("node1")
 	if err != nil || len(got) != 0 {
 		t.Fatalf("LocalRunning = %v %v, want nothing", got, err)
 	}
@@ -245,15 +245,15 @@ func TestLocalRunningVMGone(t *testing.T) {
 // it must neither wait on one nor touch it (qemu-kill is the VM fence).
 func TestKillLeavesVMsToQemuKill(t *testing.T) {
 	cg := fencetest.FakeCgroupFS(t)
-	cg.Run(t, "p-asus", "web")
+	cg.Run(t, "p-node1", "web")
 	run := t.TempDir()
-	q := fencetest.FakeQemu(t, run, "p-asus", "vm")
+	q := fencetest.FakeQemu(t, run, "p-node1", "vm")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if err := runDriver(cg, run).Kill(ctx, "asus"); err != nil {
+	if err := runDriver(cg, run).Kill(ctx, "node1"); err != nil {
 		t.Fatalf("Kill = %v, want the containers killed and the VM left alone", err)
 	}
-	if !cg.Killed("p-asus", "web") {
+	if !cg.Killed("p-node1", "web") {
 		t.Fatal("container not killed")
 	}
 	if !q.Alive() {

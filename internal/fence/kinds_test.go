@@ -13,7 +13,7 @@ import (
 	"github.com/apetrov-dev/pagurus/internal/fence/fencetest"
 )
 
-// containerEnv: one container "web" of project p-asus in a FakeIncus whose
+// containerEnv: one container "web" of project p-node1 in a FakeIncus whose
 // Stop empties the container's cgroup (as the kernel would), and a fake
 // cgroupfs. The real internal/backend/incus Driver sits in between.
 type containerEnv struct {
@@ -26,19 +26,19 @@ type containerEnv struct {
 func newContainerEnv(t *testing.T) containerEnv {
 	t.Helper()
 	cg := fencetest.FakeCgroupFS(t)
-	api := fencetest.NewFakeIncus("asus", "dell")
-	api.AddInstance("p-asus", incus.Instance{Name: "web", Status: incus.StatusStopped, Location: "asus", Type: "container"})
+	api := fencetest.NewFakeIncus("node1", "node2")
+	api.AddInstance("p-node1", incus.Instance{Name: "web", Status: incus.StatusStopped, Location: "node1", Type: "container"})
 	api.OnStop = func(project, name string) { cg.SetPopulated(t, project, name, false) }
 	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: cg.Root, API: api})
 	e := containerEnv{Driver: d, CG: cg, Incus: api}
-	e.Target = fence.Target{Member: "asus", Project: "p-asus", Types: []string{"container"}}
+	e.Target = fence.Target{Member: "node1", Project: "p-node1", Types: []string{"container"}}
 	e.Running = func(t testing.TB) {
-		cg.Run(t, "p-asus", "web")
-		api.SetStatus("p-asus", "web", incus.StatusRunning)
+		cg.Run(t, "p-node1", "web")
+		api.SetStatus("p-node1", "web", incus.StatusRunning)
 	}
 	e.Mutations = func(t testing.TB) int {
 		n := api.Mutations()
-		if cg.Killed("p-asus", "web") {
+		if cg.Killed("p-node1", "web") {
 			n++
 		}
 		return n
@@ -68,7 +68,7 @@ func TestExecContract(t *testing.T) {
 		state, hang := filepath.Join(dir, "plug"), filepath.Join(dir, "hang")
 		off := fencetest.FakeBin(t, dir, "plug-off", fmt.Sprintf(`[ -e %q ] && exec sleep 100; echo off > %q`, hang, state))
 		check := fencetest.FakeBin(t, dir, "plug-is-off", fmt.Sprintf(`grep -q off %q`, state))
-		e := fencetest.Env{Target: fence.Target{Member: "dell", Project: "p-dell"}}
+		e := fencetest.Env{Target: fence.Target{Member: "node2", Project: "p-node2"}}
 		e.Running = func(t testing.TB) {
 			if err := os.WriteFile(state, []byte("on"), 0o644); err != nil {
 				t.Fatal(err)
@@ -90,12 +90,12 @@ func TestExecArgvSubstitution(t *testing.T) {
 	dir := t.TempDir()
 	bin := fencetest.FakeBin(t, dir, "fence", "")
 	f := &fence.Exec{Argv: []string{bin.Path, "--host={member}", "{project}", "a b;rm -rf /"}, B: time.Second}
-	tg := fence.Target{Member: "rpi5", Project: "sgl-rpi5"}
+	tg := fence.Target{Member: "node3", Project: "sgl-node3"}
 	res := fence.Chain{f}.Run(context.Background(), tg, nil)
 	if !res.Stopped {
 		t.Fatalf("exit 0 without a confirm command must confirm: %s", res)
 	}
-	if got := bin.Calls(t); len(got) != 1 || got[0] != "--host=rpi5 sgl-rpi5 a b;rm -rf /" {
+	if got := bin.Calls(t); len(got) != 1 || got[0] != "--host=node3 sgl-node3 a b;rm -rf /" {
 		t.Fatalf("argv %q", got)
 	}
 }
@@ -120,7 +120,7 @@ func TestCgroupKillStuck(t *testing.T) {
 	if res.Stopped {
 		t.Fatalf("stuck kill confirmed: %s", res)
 	}
-	if !e.CG.Killed("p-asus", "web") {
+	if !e.CG.Killed("p-node1", "web") {
 		t.Fatal("cgroup.kill was never written")
 	}
 	if took := time.Since(start); took > time.Second {
@@ -131,7 +131,7 @@ func TestCgroupKillStuck(t *testing.T) {
 // TestContainerFencesSkipVMs: cgroupfs cannot see a VM, so neither container
 // fence may claim to have stopped one.
 func TestContainerFencesSkipVMs(t *testing.T) {
-	vm := fence.Target{Member: "asus", Project: "p-asus", Types: []string{"virtual-machine"}}
+	vm := fence.Target{Member: "node1", Project: "p-node1", Types: []string{"virtual-machine"}}
 	for _, f := range []fence.Fence{fence.IncusStop{}, fence.CgroupKill{}} {
 		if f.Applies(vm) {
 			t.Errorf("%s applies to a VM", f.Kind())

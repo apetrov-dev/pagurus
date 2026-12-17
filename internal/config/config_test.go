@@ -10,7 +10,7 @@ import (
 
 const base = `{
   "service": "whoami", "compose": "/x/compose.yaml", "project_prefix": "sgl-whoami",
-  "members": ["asus", "dell", "rpi5"],
+  "members": ["node1", "node2", "node3"],
   "etcd": {"endpoints": ["127.0.0.1:2379"]}
   %s
 }`
@@ -33,7 +33,7 @@ func TestDefaultsAreValid(t *testing.T) {
 	if c.Watchdog.Mode != WatchdogDryRun || c.Watchdog.Arm {
 		t.Errorf("default watchdog must be dry-run and unarmed, got %+v", c.Watchdog)
 	}
-	if c.Project("dell") != "sgl-whoami-dell" || c.Rank("asus") != 0 || c.Rank("rpi5") != 2 {
+	if c.Project("node2") != "sgl-whoami-node2" || c.Rank("node1") != 0 || c.Rank("node3") != 2 {
 		t.Error("project/rank derivation wrong")
 	}
 	if c.EtcdPrefix != "/pagurus/v2/whoami" {
@@ -49,7 +49,7 @@ func TestTimingSandwichEnforced(t *testing.T) {
 		"unverified wait too short":    `"fence": {"unverified": "proceed", "unverified_wait": "1s"}`,
 		"state dir not tmpfs":          `"state_dir": "/var/lib/pagurus"`,
 		"bad policy":                   `"fence": {"unverified": "yolo"}`,
-		"prefer not a member":          `"prefer": ["nucbox"]`,
+		"prefer not a member":          `"prefer": ["ctl"]`,
 		"unknown field":                `"ttl": "20s"`,
 		"http without instance":        `"health": {"http": "http://{ip}/"}`,
 		"watchdog shorter than renew":  `"watchdog": {"mode": "device", "timeout": "3s"}`,
@@ -140,7 +140,7 @@ func TestStartForms(t *testing.T) {
 		t.Fatalf("legacy compose: start %+v deprecations %q", c.Start, c.Deprecations)
 	}
 	raw := func(start string) string {
-		return `{"service": "s", "project_prefix": "p", "members": ["asus"], "etcd": {"endpoints": ["x"]}, "start": ` + start + `}`
+		return `{"service": "s", "project_prefix": "p", "members": ["node1"], "etcd": {"endpoints": ["x"]}, "start": ` + start + `}`
 	}
 	c, err = Parse([]byte(raw(`{"kind": "instances", "names": ["web"]}`)))
 	if err != nil {
@@ -159,7 +159,7 @@ func TestStartForms(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	if _, err := Parse([]byte(`{"service": "s", "project_prefix": "p", "members": ["asus"], "etcd": {"endpoints": ["x"]}}`)); err == nil {
+	if _, err := Parse([]byte(`{"service": "s", "project_prefix": "p", "members": ["node1"], "etcd": {"endpoints": ["x"]}}`)); err == nil {
 		t.Error("no start at all: accepted")
 	}
 }
@@ -172,7 +172,7 @@ func TestSafetyHashCoversSafetyFieldsOnly(t *testing.T) {
 	h := base.SafetyHash()
 	for name, extra := range map[string]string{
 		"ttl":         `"lease": {"ttl": "30s"}`,
-		"members":     `"members": ["asus", "dell"]`,
+		"members":     `"members": ["node1", "node2"]`,
 		"self chain":  `"fences": {"self": []}`,
 		"policy":      `"fence": {"unverified": "proceed", "unverified_wait": "60s"}`,
 		"project pfx": `"project_prefix": "other"`,
@@ -188,7 +188,7 @@ func TestSafetyHashCoversSafetyFieldsOnly(t *testing.T) {
 	for name, extra := range map[string]string{
 		"etcd endpoints": `"etcd": {"endpoints": ["10.9.9.9:2379"]}`,
 		"state dir":      `"state_dir": "/run/elsewhere"`,
-		"prefer":         `"prefer": ["dell", "asus", "rpi5"]`,
+		"prefer":         `"prefer": ["node2", "node1", "node3"]`,
 		"incus socket":   `"incus": {"socket": "/run/x.sock"}`,
 	} {
 		c, err := parse(extra)

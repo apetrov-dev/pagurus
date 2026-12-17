@@ -29,15 +29,15 @@ func (h *harness) waitPaused(m string, d time.Duration) {
 // `up` after the write, it did.
 func TestPausedStart(t *testing.T) {
 	h := newHarness(t, nil)
-	h.sim.set("asus", func(m *simMember) { m.slowPause = 20 * time.Second })
+	h.sim.set("node1", func(m *simMember) { m.slowPause = 20 * time.Second })
 	h.startAll()
-	h.waitPaused("asus", 15*time.Second)
-	h.partition("asus", true)
-	time.Sleep(h.cfg.Lease.TTL.D() + 3*time.Second) // asus's lease is gone, dell holds (blocked on asus)
-	h.partition("asus", false)
-	took := h.waitRunning("dell", 15*time.Second)
-	t.Logf("dell running %s after asus came back, while asus is still paused", took)
-	h.holdOne("dell", 12*time.Second) // asus's pause ends in here
+	h.waitPaused("node1", 15*time.Second)
+	h.partition("node1", true)
+	time.Sleep(h.cfg.Lease.TTL.D() + 3*time.Second) // node1's lease is gone, node2 holds (blocked on node1)
+	h.partition("node1", false)
+	took := h.waitRunning("node2", 15*time.Second)
+	t.Logf("node2 running %s after node1 came back, while node1 is still paused", took)
+	h.holdOne("node2", 12*time.Second) // node1's pause ends in here
 }
 
 // TestPausedLaunchWindow (gap 1, residual): the pause lands inside the
@@ -47,14 +47,14 @@ func TestPausedStart(t *testing.T) {
 func TestPausedLaunchWindow(t *testing.T) {
 	h := newHarness(t, nil)
 	h.sim.tolerate = true
-	h.sim.set("asus", func(m *simMember) { m.launchPause = 20 * time.Second })
+	h.sim.set("node1", func(m *simMember) { m.launchPause = 20 * time.Second })
 	h.startAll()
-	h.waitPaused("asus", 15*time.Second)
-	h.partition("asus", true)
+	h.waitPaused("node1", 15*time.Second)
+	h.partition("node1", true)
 	time.Sleep(h.cfg.Lease.TTL.D() + 3*time.Second)
-	h.partition("asus", false)
-	h.waitRunning("dell", 15*time.Second)
-	time.Sleep(12 * time.Second) // asus's launch completes in here
+	h.partition("node1", false)
+	h.waitRunning("node2", 15*time.Second)
+	time.Sleep(12 * time.Second) // node1's launch completes in here
 	h.sim.mu.Lock()
 	overlap, since := h.sim.maxOverlap, h.sim.overlapSince
 	h.sim.mu.Unlock()
@@ -65,7 +65,7 @@ func TestPausedLaunchWindow(t *testing.T) {
 	if overlap > time.Second {
 		t.Fatalf("the late copy ran alongside the new leader for %s; want < 1s", overlap)
 	}
-	h.holdOne("dell", 2*time.Second)
+	h.holdOne("node2", 2*time.Second)
 }
 
 // TestTwoServices (gap 3): two services on one cluster and one etcd, one
@@ -83,14 +83,14 @@ func TestTwoServices(t *testing.T) {
 	}, a.eps, state)
 	a.startAll()
 	b.startAll()
-	a.waitRunning("asus", 15*time.Second)
-	b.waitRunning("asus", 15*time.Second)
+	a.waitRunning("node1", 15*time.Second)
+	b.waitRunning("node1", 15*time.Second)
 
-	a.nodes["asus"].crash()
-	took := a.waitRunning("dell", 20*time.Second)
-	t.Logf("svc failed over to dell in %s", took)
-	b.holdOne("asus", 5*time.Second)
-	if b.leader() != "asus" {
+	a.nodes["node1"].crash()
+	took := a.waitRunning("node2", 20*time.Second)
+	t.Logf("svc failed over to node2 in %s", took)
+	b.holdOne("node1", 5*time.Second)
+	if b.leader() != "node1" {
 		t.Fatalf("web's office moved to %q", b.leader())
 	}
 }

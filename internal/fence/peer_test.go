@@ -45,7 +45,7 @@ func (r *fakeRemote) Stop(context.Context, string, time.Duration) error {
 	return nil
 }
 
-var dell = fence.PeerTarget{Target: fence.Target{Member: "dell", Project: "p-dell"}, MayRun: true}
+var node2 = fence.PeerTarget{Target: fence.Target{Member: "node2", Project: "p-node2"}, MayRun: true}
 
 func TestIncusAPIStopOutcomes(t *testing.T) {
 	for _, c := range []struct {
@@ -58,12 +58,12 @@ func TestIncusAPIStopOutcomes(t *testing.T) {
 		{"running, stop works", fakeRemote{online: true, running: true, stopWorks: true}, fence.Confirmed, true, false},
 		{"already stopped", fakeRemote{online: true}, fence.Confirmed, true, false},
 		{"stop does nothing: cluster sees it running, nothing may override", fakeRemote{online: true, running: true}, fence.Wait, false, false},
-		{"pinning broken", fakeRemote{online: true, location: "asus"}, fence.Wait, false, true},
+		{"pinning broken", fakeRemote{online: true, location: "node1"}, fence.Wait, false, true},
 		{"offline", fakeRemote{online: false}, fence.Skip, false, false},
 		{"API error", fakeRemote{err: errors.New("no quorum")}, fence.Skip, false, false},
 	} {
 		r := c.r
-		out := fence.IncusAPIStop{R: &r, B: time.Second}.Attempt(context.Background(), dell)
+		out := fence.IncusAPIStop{R: &r, B: time.Second}.Attempt(context.Background(), node2)
 		if out.Status != c.want || out.Verified != c.verified || strings.HasPrefix(out.Why, "BLOCKED") != c.blocked {
 			t.Errorf("%s: %+v", c.name, out)
 		}
@@ -72,7 +72,7 @@ func TestIncusAPIStopOutcomes(t *testing.T) {
 
 func TestWatchdogWait(t *testing.T) {
 	w := fence.WatchdogWait{Margin: 10 * time.Second}
-	tg := dell
+	tg := node2
 	if out := w.Attempt(context.Background(), tg); out.Status != fence.Skip {
 		t.Fatalf("no reboot watchdog: %+v, want skip", out)
 	}
@@ -100,7 +100,7 @@ func TestExecPeer(t *testing.T) {
 	broken := fencetest.FakeBin(t, dir, "plug-broken", "exit 1")
 
 	f := fence.ExecPeer{Exec: &fence.Exec{Argv: []string{off.Path, "{member}"}, ConfirmArgv: []string{isOff.Path}, B: time.Second}}
-	stopped := dell
+	stopped := node2
 	stopped.MayRun = false
 	if out := f.Attempt(context.Background(), stopped); out.Status != fence.Skip || len(off.Calls(t)) != 0 {
 		t.Fatalf("recorded-stopped member was power-fenced: %+v", out)
@@ -108,14 +108,14 @@ func TestExecPeer(t *testing.T) {
 	if err := os.WriteFile(state, []byte("on"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if out := f.Attempt(context.Background(), dell); out.Status != fence.Confirmed || !out.Verified {
+	if out := f.Attempt(context.Background(), node2); out.Status != fence.Confirmed || !out.Verified {
 		t.Fatalf("working power fence: %+v", out)
 	}
-	if got := off.Calls(t); len(got) != 1 || got[0] != "dell" {
+	if got := off.Calls(t); len(got) != 1 || got[0] != "node2" {
 		t.Fatalf("argv %q", got)
 	}
 	bad := fence.ExecPeer{Exec: &fence.Exec{Argv: []string{broken.Path}, B: time.Second}}
-	if out := bad.Attempt(context.Background(), dell); out.Status != fence.Skip || out.Why == "" {
+	if out := bad.Attempt(context.Background(), node2); out.Status != fence.Skip || out.Why == "" {
 		t.Fatalf("failed power fence: %+v, want skip with a reason", out)
 	}
 }
@@ -141,7 +141,7 @@ func TestPeerChainFirstNonSkipDecides(t *testing.T) {
 		stubPeer{"b", fence.Outcome{Status: fence.Wait, Why: "watchdog"}, &ran},
 		stubPeer{"c", fence.Outcome{Status: fence.Confirmed, Verified: true}, &ran},
 	}
-	out, by := c.Attempt(context.Background(), dell)
+	out, by := c.Attempt(context.Background(), node2)
 	if out.Status != fence.Wait || by != "b" || len(ran) != 2 {
 		t.Fatalf("got %+v by %q after %v, want b's wait after [a b]", out, by, ran)
 	}
@@ -149,7 +149,7 @@ func TestPeerChainFirstNonSkipDecides(t *testing.T) {
 	out, by = fence.PeerChain{
 		stubPeer{"a", fence.Outcome{Status: fence.Skip, Why: "offline"}, &ran},
 		stubPeer{"b", fence.Outcome{Status: fence.Skip, Why: "no watchdog"}, &ran},
-	}.Attempt(context.Background(), dell)
+	}.Attempt(context.Background(), node2)
 	if out.Status != fence.Skip || by != "" || out.Why != "a: offline; b: no watchdog" {
 		t.Fatalf("all skip: %+v by %q", out, by)
 	}
@@ -177,11 +177,11 @@ func TestBuildPeer(t *testing.T) {
 // start): the driver errors, and incus-api-stop skips, leaving the decision
 // to the next fence or fence.unverified.
 func TestIncusAPIStopNeverConfirmsAnUnreadableProject(t *testing.T) {
-	api := fencetest.NewFakeIncus("asus", "dell")
-	api.AddInstance("p-dell", incus.Instance{Name: "web", Status: incus.StatusRunning, Location: "dell", Type: "container"})
-	api.Forbidden = map[string]bool{"p-dell": true}
+	api := fencetest.NewFakeIncus("node1", "node2")
+	api.AddInstance("p-node2", incus.Instance{Name: "web", Status: incus.StatusRunning, Location: "node2", Type: "container"})
+	api.Forbidden = map[string]bool{"p-node2": true}
 	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: t.TempDir(), API: api})
-	out := fence.IncusAPIStop{R: d, B: time.Second}.Attempt(context.Background(), dell)
+	out := fence.IncusAPIStop{R: d, B: time.Second}.Attempt(context.Background(), node2)
 	if out.Status == fence.Confirmed {
 		t.Fatalf("confirmed a fence on a project it cannot read: %+v", out)
 	}
