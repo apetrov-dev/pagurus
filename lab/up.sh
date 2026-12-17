@@ -8,6 +8,7 @@
 #
 #   lab/up.sh                       build pagurus + conch from this checkout, then bring the lab up
 #   PAGURUS_BIN=… CONCH_BIN=… lab/up.sh   use prebuilt binaries instead (linux, the host's arch)
+#   ON=ssh lab/up.sh                on the VMs lab/cloud/vms.sh made, instead of local containers
 #
 # Settings (environment):
 #   LAB=pgl                 instance/network name prefix
@@ -31,16 +32,24 @@ INCUS_COMPOSE_VERSION=${INCUS_COMPOSE_VERSION:-v1.3.5}
 net=${LAB}br0
 members=("$LAB-1" "$LAB-2" "$LAB-3")
 declare -A ip=([$LAB-1]=$LAB_SUBNET.11 [$LAB-2]=$LAB_SUBNET.12 [$LAB-3]=$LAB_SUBNET.13)
-eps="${ip[$LAB-1]}:2379,${ip[$LAB-2]}:2379,${ip[$LAB-3]}:2379"
+ON=${ON:-incus}
+if [ "$ON" = ssh ]; then
+  STATE=${STATE:-$HOME/.local/state/pagurus-cloud}
+  members=() ip=()
+  while read -r name int _; do members+=("$name"); ip[$name]=$int; done <"$STATE/hosts"
+fi
+eps="${ip[${members[0]}]}:2379,${ip[${members[1]}]}:2379,${ip[${members[2]}]}:2379"
 arch=$(uname -m); case $arch in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) echo "unsupported arch $arch" >&2; exit 1 ;; esac
 t0=$SECONDS
 log() { printf '%s  [%3ss] %s\n' "$(date +%T)" "$((SECONDS - t0))" "$*"; }
-on() { local m=$1; shift; incus exec "$m" -- bash -c "$*"; }
+if [ "$ON" = ssh ]; then
+  on() { local m=$1; shift; ssh -F "$STATE/ssh_config" -o BatchMode=yes "$m" "bash -c $(printf '%q' "$*")"; }
+  push() { local f=$1 m=$2 path=$3; on "$m" "cat >$path && chmod ${4:-0644} $path" <"$f"; }
+else
+  on() { local m=$1; shift; incus exec "$m" -- bash -c "$*"; }
+  push() { incus file push "$1" "$2$3" --mode "${4:-0644}"; }
+fi
 retry() { local n=$1; shift; for _ in $(seq "$n"); do "$@" && return 0; sleep 2; done; "$@"; }
-
-for m in "${members[@]}"; do
-  incus info "$m" >/dev/null 2>&1 && { echo "$m already exists: run lab/down.sh first" >&2; exit 1; }
-done
 
 bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
@@ -51,18 +60,26 @@ if [ -n "${PAGURUS_TERM_BIN:-}" ]; then cp "$PAGURUS_TERM_BIN" "$bin/pagurus-ter
 if [ -n "${CONCH_BIN:-}" ]; then cp "$CONCH_BIN" "$bin/conch"; else
   log "building conch (the version pinned in go.mod)"; CGO_ENABLED=0 go build -o "$bin/conch" github.com/apetrov-dev/conch/cmd/conch; fi
 
-log "network $net ($LAB_SUBNET.0/24)"
-incus network create "$net" ipv4.address="$LAB_SUBNET.1/24" ipv4.nat=true ipv6.address=none >/dev/null
+if [ "$ON" = incus ]; then
+  for m in "${members[@]}"; do
+    incus info "$m" >/dev/null 2>&1 && { echo "$m already exists: run lab/down.sh first" >&2; exit 1; }
+  done
 
-for m in "${members[@]}"; do
-  log "member $m (${ip[$m]})"
-  incus init "$IMAGE" "$m" --network "$net" \
-    -c security.nesting=true -c security.privileged=true \
-    -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true \
-    -c raw.lxc=lxc.apparmor.profile=unconfined >/dev/null
-  incus config device set "$m" eth0 ipv4.address="${ip[$m]}" >/dev/null
-  incus start "$m"
-done
+  log "network $net ($LAB_SUBNET.0/24)"
+  incus network create "$net" ipv4.address="$LAB_SUBNET.1/24" ipv4.nat=true ipv6.address=none >/dev/null
+
+  for m in "${members[@]}"; do
+    log "member $m (${ip[$m]})"
+    incus init "$IMAGE" "$m" --network "$net" \
+      -c security.nesting=true -c security.privileged=true \
+      -c security.syscalls.intercept.mknod=true -c security.syscalls.intercept.setxattr=true \
+      -c raw.lxc=lxc.apparmor.profile=unconfined >/dev/null
+    incus config device set "$m" eth0 ipv4.address="${ip[$m]}" >/dev/null
+    incus start "$m"
+  done
+else
+  for m in "${members[@]}"; do retry 60 on "$m" true; done
+fi
 
 setup_member() {
   local m=$1
@@ -76,7 +93,8 @@ setup_member() {
     curl -fsSL https://github.com/etcd-io/etcd/releases/download/$ETCD_VERSION/etcd-$ETCD_VERSION-linux-$goarch.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 etcd-$ETCD_VERSION-linux-$goarch/etcd etcd-$ETCD_VERSION-linux-$goarch/etcdctl
     v=${INCUS_COMPOSE_VERSION#v}
     curl -fsSL https://github.com/lxc/incus-compose/releases/download/$INCUS_COMPOSE_VERSION/incus-compose_\${v}_linux_$goarch.tar.gz | tar -xz -C /usr/local/bin incus-compose"
-  incus file push "$bin/pagurus-term" "$bin/pagurus" "$bin/conch" "$m/usr/local/bin/" --mode 0755
+  local b
+  for b in pagurus-term pagurus conch; do push "$bin/$b" "$m" "/usr/local/bin/$b" 0755; done
 }
 for m in "${members[@]}"; do log "installing on $m (incus, etcd $ETCD_VERSION, incus-compose $INCUS_COMPOSE_VERSION, pagurus, conch)"; setup_member "$m" & done
 wait
@@ -149,8 +167,8 @@ cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
   '.members = $m | .prefer = $m | .etcd.endpoints = $e' examples/whoami/pagurus.json)
 for m in "${members[@]}"; do
   on "$m" "mkdir -p /etc/pagurus/whoami"
-  incus file push examples/whoami/compose.yaml "$m/etc/pagurus/whoami/compose.yaml"
-  printf '%s\n' "$cfg" >"$bin/whoami.json"; incus file push "$bin/whoami.json" "$m/etc/pagurus/whoami.json"
+  push examples/whoami/compose.yaml "$m" /etc/pagurus/whoami/compose.yaml
+  printf '%s\n' "$cfg" >"$bin/whoami.json"; push "$bin/whoami.json" "$m" /etc/pagurus/whoami.json
   on "$m" "cat >/etc/systemd/system/pagurus@.service <<'EOF'
 [Unit]
 Description=pagurus: %i on at most one member

@@ -15,6 +15,7 @@
 #   ON=ssh (default) runs member commands over `ssh <addr>`; ON=incus runs them with `incus exec <member>`
 #     (the lab: members are instances on this host)
 #   SUDO=sudo (default); SUDO= when member commands already run as root
+#   SSH_CONFIG=<file> passed to ssh as -F (the cloud lab's, from lab/cloud/vms.sh)
 #   REMOTE_CLI=1 runs `incus` and `etcdctl` on CTL instead of here (no Incus client or etcdctl on this host)
 #   PAGURUS_CONFIG=<path on CTL>; default: the first *.json on the unit's command line (`systemctl cat`)
 #   HEALTH_TCP=1 probes with a TCP connect to HEALTH_PORT instead of HTTP (a workload with no HTTP: mosquitto 1883).
@@ -46,7 +47,7 @@ S=${SUDO-sudo}; S=${S:+$S }
 if [ "${ON:-ssh}" = incus ]; then
   on() { local m=$1; shift; command incus exec "$m" -- sh -c "$*"; }
 else
-  on() { local m=$1; shift; ssh -o BatchMode=yes "${addr[$m]}" "$*"; }
+  on() { local m=$1; shift; ssh ${SSH_CONFIG:+-F "$SSH_CONFIG"} -o BatchMode=yes "${addr[$m]}" "$*"; }
 fi
 if [ -n "${REMOTE_CLI:-}" ]; then
   incus() { on "$CTL" "incus $(printf '%q ' "$@")"; }
