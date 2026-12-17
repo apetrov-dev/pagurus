@@ -1,0 +1,271 @@
+// The chaos harness's fault injector for the cloud lab (lab/cloud/vms.sh).
+// One member at a time gets a network fault that reverts itself on that host;
+// the cluster must settle again before the next one.
+//
+//	nemesis [-seed 1] [-dur 60s] [-faults leader-both,...] [-out timeline.jsonl]
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"math/rand/v2"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+)
+
+type fault struct {
+	name   string
+	leader bool   // aimed at the leader, else at a follower
+	ports  string // TCP ports cut towards and from the peers; "" for netem
+	in     bool   // drop what arrives
+	out    bool   // drop what leaves
+	flap   bool   // on and off every 2-8 s
+}
+
+const etcd, incus = "2379,2380", "8443"
+
+var faults = []fault{
+	{name: "leader-etcd", leader: true, ports: etcd, in: true, out: true},
+	{name: "leader-incus", leader: true, ports: incus, in: true, out: true},
+	{name: "leader-both", leader: true, ports: etcd + "," + incus, in: true, out: true},
+	{name: "leader-deaf", leader: true, ports: etcd + "," + incus, in: true},
+	{name: "leader-mute", leader: true, ports: etcd + "," + incus, out: true},
+	{name: "leader-flap", leader: true, ports: etcd + "," + incus, in: true, out: true, flap: true},
+	{name: "leader-slow", leader: true},
+	{name: "follower-both", ports: etcd + "," + incus, in: true, out: true},
+}
+
+func rules(f fault, peers []string) string {
+	ips := strings.Join(peers, ",")
+	chain := func(hook, addr string) string {
+		return fmt.Sprintf("  chain %s { type filter hook %s priority -10; ip %s { %s } tcp dport { %s } drop; ip %s { %s } tcp sport { %s } drop; }\n",
+			hook, hook, addr, ips, f.ports, addr, ips, f.ports)
+	}
+	s := "table inet nemesis {\n"
+	if f.in {
+		s += chain("input", "saddr")
+	}
+	if f.out {
+		s += chain("output", "daddr")
+	}
+	return s + "}\n"
+}
+
+// script arms the fault on the target as a transient unit that removes it
+// after dur, or when the unit dies, whatever happens to the controller.
+func script(f fault, peers []string, dur time.Duration, rng *rand.Rand) string {
+	secs := int(dur.Seconds())
+	on, off := "nft -f /run/nemesis.nft", "nft delete table inet nemesis"
+	if f.ports == "" {
+		on = "tc qdisc add dev $dev root netem delay 200ms 50ms loss 5%"
+		off = "tc qdisc del dev $dev root"
+	}
+	body := fmt.Sprintf("%s; sleep %d", on, secs)
+	if f.flap {
+		body = ""
+		for left, cut := secs, true; left > 0; cut = !cut {
+			n := min(2+rng.IntN(7), left)
+			if cut {
+				body += fmt.Sprintf("%s; sleep %d; %s; ", on, n, off)
+			} else {
+				body += fmt.Sprintf("sleep %d; ", n)
+			}
+			left -= n
+		}
+		body += "true"
+	}
+	out := "set -eu\ndev=$(ip route show default | awk '{print $5; exit}')\n"
+	if f.ports != "" {
+		out += "cat >/run/nemesis.nft <<'NFT'\n" + rules(f, peers) + "NFT\n"
+	}
+	return out + fmt.Sprintf("systemd-run --quiet --collect --unit=nemesis -p RuntimeMaxSec=%d -p \"ExecStopPost=-/bin/sh -c '%s'\" /bin/sh -c \"%s\"\n",
+		secs+30, off, body)
+}
+
+type host struct{ name, ip string }
+
+type lab struct {
+	state string
+	hosts []host
+}
+
+func (l lab) sh(member, script string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "ssh", "-F", filepath.Join(l.state, "ssh_config"), "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", member, "bash -s")
+	cmd.Stdin = strings.NewReader(script)
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%s: %w: %s", member, err, strings.TrimSpace(errb.String()))
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+
+func (l lab) leader(from string) string {
+	out, err := l.sh(from, "etcdctl --command-timeout=3s get /pagurus/v2/whoami/leader --print-value-only | jq -r .member")
+	if err != nil || out == "null" {
+		return ""
+	}
+	return out
+}
+
+// settled: the leader is the only member running the workload, and it answers.
+func (l lab) settled() (string, bool) {
+	lead := l.leader(l.hosts[0].name)
+	if lead == "" {
+		return "", false
+	}
+	on, err := l.sh(l.hosts[0].name, `timeout 20 incus list --all-projects -f json | jq -r '[.[] | select(.status=="Running" and (.project|startswith("whoami-"))) | .project[7:]] | join(" ")'`)
+	if err != nil || on != lead {
+		return lead, false
+	}
+	_, err = l.sh(lead, `a=$(etcdctl --command-timeout=3s get /pagurus/v2/whoami/endpoint --print-value-only | jq -r '.addresses | to_entries[0].value'); curl -fsS -m 3 "http://$a/health" >/dev/null`)
+	return lead, err == nil
+}
+
+func (l lab) settle(limit time.Duration) (string, error) {
+	for end := time.Now().Add(limit); ; time.Sleep(2 * time.Second) {
+		lead, ok := l.settled()
+		if ok {
+			return lead, nil
+		}
+		if time.Now().After(end) {
+			return lead, fmt.Errorf("not settled after %s (leader %q)", limit, lead)
+		}
+	}
+}
+
+type entry struct {
+	Fault    string `json:"fault"`
+	Target   string `json:"target"`
+	Leader   string `json:"leader_before"`
+	Injected int64  `json:"injected_ns"`
+	// NewLeaderAfter is seconds from injection to another leader; 0 if none.
+	NewLeaderAfter float64 `json:"new_leader_after_s,omitempty"`
+	After          string  `json:"leader_after"`
+	SettledAfter   float64 `json:"settled_after_revert_s"`
+	Error          string  `json:"error,omitempty"`
+}
+
+// plan is the run's fault order: the same seed gives the same order.
+func plan(names string, rng *rand.Rand) ([]fault, error) {
+	var out []fault
+	if names == "" {
+		out = slices.Clone(faults)
+		rng.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		return out, nil
+	}
+	for _, n := range strings.Split(names, ",") {
+		i := slices.IndexFunc(faults, func(f fault) bool { return f.name == n })
+		if i < 0 {
+			return nil, fmt.Errorf("unknown fault %q", n)
+		}
+		out = append(out, faults[i])
+	}
+	return out, nil
+}
+
+func readHosts(state string) ([]host, error) {
+	b, err := os.ReadFile(filepath.Join(state, "hosts"))
+	if err != nil {
+		return nil, err
+	}
+	var out []host
+	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		if f := strings.Fields(line); len(f) == 3 {
+			out = append(out, host{f[0], f[1]})
+		}
+	}
+	if len(out) < 3 {
+		return nil, errors.New("want three hosts")
+	}
+	return out, nil
+}
+
+func run() error {
+	home, _ := os.UserHomeDir()
+	state := flag.String("state", filepath.Join(home, ".local/state/pagurus-cloud"), "vms.sh's STATE")
+	seed := flag.Uint64("seed", 1, "order and flap phases")
+	dur := flag.Duration("dur", 60*time.Second, "how long each fault lasts")
+	names := flag.String("faults", "", "comma separated; default all, shuffled")
+	outPath := flag.String("out", "timeline.jsonl", "fault timeline")
+	flag.Parse()
+	rng := rand.New(rand.NewPCG(*seed, 0))
+	todo, err := plan(*names, rng)
+	if err != nil {
+		return err
+	}
+	l := lab{state: *state}
+	if l.hosts, err = readHosts(*state); err != nil {
+		return err
+	}
+	out, err := os.Create(*outPath)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	enc := json.NewEncoder(out)
+	failed := 0
+	for _, f := range todo {
+		lead, err := l.settle(3 * time.Minute)
+		if err != nil {
+			return fmt.Errorf("before %s: %w", f.name, err)
+		}
+		var target string
+		var peers []string
+		for _, h := range l.hosts {
+			if (h.name == lead) == f.leader && target == "" {
+				target = h.name
+			}
+		}
+		witness := ""
+		for _, h := range l.hosts {
+			if h.name != target {
+				peers = append(peers, h.ip)
+				witness = h.name
+			}
+		}
+		e := entry{Fault: f.name, Target: target, Leader: lead, Injected: time.Now().UnixNano()}
+		fmt.Printf("%s  %s on %s (leader %s)\n", time.Now().UTC().Format("15:04:05"), f.name, target, lead)
+		if _, err := l.sh(target, script(f, peers, *dur, rng)); err != nil {
+			return fmt.Errorf("arming %s: %w", f.name, err)
+		}
+		start := time.Now()
+		for time.Since(start) < *dur+2*time.Second {
+			if n := l.leader(witness); n != "" && n != lead && e.NewLeaderAfter == 0 {
+				e.NewLeaderAfter = time.Since(start).Seconds()
+			}
+			time.Sleep(time.Second)
+		}
+		reverted := time.Now()
+		e.After, err = l.settle(3 * time.Minute)
+		e.SettledAfter = time.Since(reverted).Seconds()
+		if err != nil {
+			e.Error, failed = err.Error(), failed+1
+		}
+		fmt.Printf("          new leader after %.0fs; settled on %q %.0fs after the revert %s\n", e.NewLeaderAfter, e.After, e.SettledAfter, e.Error)
+		if err := enc.Encode(e); err != nil {
+			return err
+		}
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d fault(s) left the cluster unsettled", failed)
+	}
+	return nil
+}
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "nemesis:", err)
+		os.Exit(1)
+	}
+}

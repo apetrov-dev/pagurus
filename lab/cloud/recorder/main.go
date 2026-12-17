@@ -23,22 +23,8 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/apetrov-dev/pagurus/internal/backend/incus"
+	"github.com/apetrov-dev/pagurus/lab/cloud/record"
 )
-
-// Record is one line of the recording. A sample has Running or Error for every
-// prefix: a failed read must never look like "nothing running".
-type Record struct {
-	Real int64 `json:"real_ns"`
-	Mono int64 `json:"mono_ns"`
-	// Boot advances while the host is suspended and Mono doesn't.
-	Boot    int64               `json:"boot_ns"`
-	Running map[string][]string `json:"running,omitempty"`
-	Error   map[string]string   `json:"error,omitempty"`
-	// Chrony is `chronyc -c tracking` as it came, for the checker's error bars.
-	Chrony string `json:"chrony,omitempty"`
-	// Steal is the steal field of /proc/stat's cpu line, in clock ticks since boot.
-	Steal *uint64 `json:"steal_ticks,omitempty"`
-}
 
 type source interface {
 	LocalRunning(member string) ([]string, error)
@@ -52,11 +38,11 @@ func clock(id int32) int64 {
 	return t.Nano()
 }
 
-func now() Record {
-	return Record{Real: clock(unix.CLOCK_REALTIME), Mono: clock(unix.CLOCK_MONOTONIC), Boot: clock(unix.CLOCK_BOOTTIME)}
+func now() record.Record {
+	return record.Record{Real: clock(unix.CLOCK_REALTIME), Mono: clock(unix.CLOCK_MONOTONIC), Boot: clock(unix.CLOCK_BOOTTIME)}
 }
 
-func sample(member string, sources map[string]source) Record {
+func sample(member string, sources map[string]source) record.Record {
 	r := now()
 	r.Running, r.Error = map[string][]string{}, map[string]string{}
 	for prefix, s := range sources {
@@ -80,7 +66,7 @@ func steal(stat string) (uint64, bool) {
 	return n, err == nil
 }
 
-func health(ctx context.Context) Record {
+func health(ctx context.Context) record.Record {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "chronyc", "-c", "tracking").Output()
@@ -97,7 +83,7 @@ func health(ctx context.Context) Record {
 	return r
 }
 
-func write(w io.Writer, r Record) error {
+func write(w io.Writer, r record.Record) error {
 	b, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -106,11 +92,11 @@ func write(w io.Writer, r Record) error {
 	return err
 }
 
-func record(ctx context.Context, f *os.File, member string, sources map[string]source, every time.Duration) error {
+func loop(ctx context.Context, f *os.File, member string, sources map[string]source, every time.Duration) error {
 	tick := time.NewTicker(every)
 	defer tick.Stop()
 	// chronyc and fsync can block, so neither runs in the sampling loop.
-	healthc := make(chan Record)
+	healthc := make(chan record.Record)
 	syncErr := make(chan error, 1)
 	go func() {
 		for {
@@ -141,7 +127,7 @@ func record(ctx context.Context, f *os.File, member string, sources map[string]s
 		}
 	}()
 	for {
-		var r Record
+		var r record.Record
 		select {
 		case <-ctx.Done():
 			return f.Sync()
@@ -179,7 +165,7 @@ func run() error {
 	defer f.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return record(ctx, f, *member, sources, *every)
+	return loop(ctx, f, *member, sources, *every)
 }
 
 func main() {
