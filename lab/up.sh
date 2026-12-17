@@ -193,6 +193,8 @@ EOF
 systemctl daemon-reload"
 done
 on "$first" "pagurus provision -c /etc/pagurus/whoami.json --yes"
+# without restricted=true Incus ignores the pin, and no member would be eligible
+for m in "${members[@]}"; do on "$first" "incus project set whoami-$m restricted=true"; done
 for m in "${members[@]}"; do on "$m" "pagurus validate -c /etc/pagurus/whoami.json && systemctl enable --now pagurus@whoami"; done
 
 log "waiting for whoami to be served"

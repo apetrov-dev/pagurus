@@ -5,12 +5,19 @@
 #
 #   lab/drill.sh                       move graceful reload restart crash pause stall
 #   lab/drill.sh crash pause           just those
+#   ON=ssh lab/drill.sh                against the VMs lab/cloud/vms.sh made
 set -euo pipefail
 LAB=${LAB:-pgl}
 LAB_SUBNET=${LAB_SUBNET:-10.190.7}
 export MEMBERS="$LAB-1=$LAB_SUBNET.11 $LAB-2=$LAB_SUBNET.12 $LAB-3=$LAB_SUBNET.13"
 export ETCD_ENDPOINTS="$LAB_SUBNET.11:2379,$LAB_SUBNET.12:2379,$LAB_SUBNET.13:2379"
-export ON=incus SUDO='' REMOTE_CLI=1 PAGURUS_CONFIG=/etc/pagurus/whoami.json
+export ON=${ON:-incus} SUDO='' REMOTE_CLI=1 PAGURUS_CONFIG=/etc/pagurus/whoami.json
+if [ "$ON" = ssh ]; then
+  STATE=${STATE:-$HOME/.local/state/pagurus-cloud}
+  MEMBERS='' ETCD_ENDPOINTS=''
+  while read -r name int _; do MEMBERS+="$name=$name " ETCD_ENDPOINTS+="${ETCD_ENDPOINTS:+,}$int:2379"; done <"$STATE/hosts"
+  export SSH_CONFIG=$STATE/ssh_config
+fi
 export SVC=whoami HEALTH_PATH=/health HEALTH_PORT=80
 [ $# -gt 0 ] || set -- move graceful reload restart crash pause stall
 exec "$(dirname "$0")/../scripts/drill.sh" "$@"
