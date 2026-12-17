@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- A member cut off from the Incus cluster holds its term when incusd answers "no available cowsql
+  leader", as it does when incusd doesn't answer. It counted as an unhealthy workload, which was
+  restarted, then given up (found by a network-cut run, 2026-12-17).
+
 ## v0.2.1
 
 Fewer Incus reads from a waiting member: ~1,500 a minute to an estimated ~300 for 15 services on one host.

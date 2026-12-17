@@ -262,8 +262,9 @@ func (d *Driver) List(ctx context.Context, member string) ([]Instance, error) {
 
 // unavailable marks err with backend.ErrAPIUnavailable when Incus did not
 // answer: the caller's deadline passed during the call, or the socket refused
-// or dropped the connection (incusd down or restarting). Anything Incus
-// actually answered (403, not found, ...) is left as it is.
+// or dropped the connection (incusd down or restarting), or it answered that it
+// has no database leader (cut off from the cluster), which says nothing about
+// the workload. Anything else it answered (403, not found, ...) is left as is.
 func unavailable(ctx context.Context, err error) error {
 	if err == nil {
 		return nil
@@ -271,7 +272,8 @@ func unavailable(ctx context.Context, err error) error {
 	var ne net.Error
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &ne) && ne.Timeout()) ||
-		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOENT) {
+		errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ENOENT) ||
+		strings.Contains(err.Error(), "no available cowsql leader") {
 		return fmt.Errorf("%w: %w", backend.ErrAPIUnavailable, err)
 	}
 	return err

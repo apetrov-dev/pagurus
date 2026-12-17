@@ -41,6 +41,10 @@ func TestReadsMarkAnUnavailableAPI(t *testing.T) {
 		{"socket missing", func() {
 			api.Err = &net.OpError{Op: "dial", Net: "unix", Err: os.NewSyscallError("connect", syscall.ENOENT)}
 		}, true},
+		// a member cut off from the cluster: incusd answers at once, without its database
+		{"no database leader", func() {
+			api.Err = errors.New("Failed to begin transaction: failed to create cowsql connection: no available cowsql leader server found")
+		}, true},
 		{"answered with an error", func() { api.Err = errors.New("Failed to fetch from \"projects_config\" table") }, false},
 	}
 	for _, c := range cases {
