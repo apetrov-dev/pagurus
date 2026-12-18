@@ -263,8 +263,36 @@ func (l lab) cloudFault(f fault, target, witness, lead string, dur time.Duration
 			return fmt.Errorf("resume: %w: %s", err, out)
 		}
 		e.Note = fmt.Sprintf("suspended %s, until suspension took %s", time.Since(suspended).Round(time.Second), suspended.Sub(start).Round(time.Second))
+		// a resumed VM may come back with another external address; ssh_config must follow
+		l.followAddress(target, zone, e)
 	}
 	return nil
+}
+
+// followAddress points ssh_config at target's current external address.
+func (l lab) followAddress(target, zone string, e *entry) {
+	ip, err := gcloud(time.Minute, "instances", "describe", target, "--zone="+zone, "--format=value(networkInterfaces[0].accessConfigs[0].natIP)")
+	if err != nil || ip == "" {
+		e.Note += fmt.Sprintf("; no address after resume: %v", err)
+		return
+	}
+	path := filepath.Join(l.state, "ssh_config")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	lines := strings.Split(string(b), "\n")
+	in := false
+	for i, ln := range lines {
+		if strings.HasPrefix(ln, "Host ") {
+			in = strings.Fields(ln)[1] == target
+		}
+		if f := strings.Fields(ln); in && len(f) == 2 && f[0] == "HostName" && f[1] != ip {
+			e.Note += fmt.Sprintf("; address changed %s -> %s", f[1], ip)
+			lines[i] = "  HostName " + ip
+		}
+	}
+	os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
 }
 
 type entry struct {

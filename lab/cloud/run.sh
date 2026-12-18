@@ -23,9 +23,10 @@ go run ./lab/cloud/nemesis -state "$STATE" -out "$OUT/timeline.jsonl" "$@" || rc
 
 args=()
 for m in "${members[@]}"; do
-  s "$m" 'systemctl disable --quiet --now recorder'
-  scp -q -F "$STATE/ssh_config" "$m:/var/tmp/truth.jsonl" "$OUT/truth-$m.jsonl"
-  s "$m" 'journalctl -u pagurus@whoami --no-pager -o short-iso-precise' >"$OUT/agent-$m.log"
+  # a member that no longer answers must not cost the others' recordings
+  s "$m" 'systemctl disable --quiet --now recorder' || echo "cannot reach $m: its recording is lost" >&2
+  scp -q -F "$STATE/ssh_config" "$m:/var/tmp/truth.jsonl" "$OUT/truth-$m.jsonl" || continue
+  s "$m" 'journalctl -u pagurus@whoami --no-pager -o short-iso-precise' >"$OUT/agent-$m.log" || true
   args+=("$m=$OUT/truth-$m.jsonl")
 done
 go run ./lab/cloud/checker "${args[@]}" | tee "$OUT/verdict.txt" || rc=$?
