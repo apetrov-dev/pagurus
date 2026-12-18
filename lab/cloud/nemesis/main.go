@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -31,6 +32,17 @@ type fault struct {
 	// on and off are shell for the other faults; $(...) is resolved when armed
 	on, off string
 	both    bool // aimed at both followers: etcd loses its quorum (Mode B)
+	// cloud faults are done to the VM through the cloud API, from here:
+	// "suspend" (held for dur once suspended, then resumed) or "migrate" (a
+	// simulated host maintenance event). On-demand VMs only: spot VMs get neither.
+	cloud string
+}
+
+// cloudFaults are named with -faults; the default plan has none, as a spot lab
+// can't take them.
+var cloudFaults = []fault{
+	{name: "leader-suspend", leader: true, cloud: "suspend"},
+	{name: "leader-migrate", leader: true, cloud: "migrate"},
 }
 
 const etcd, incus = "2379,2380", "8443"
@@ -180,6 +192,81 @@ func (l lab) settle(limit time.Duration) (string, error) {
 	}
 }
 
+// gcloud runs the cloud CLI against the lab's project (PROJECT).
+func gcloud(timeout time.Duration, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args = append([]string{"compute", "--project=" + os.Getenv("PROJECT")}, args...)
+	out, err := exec.CommandContext(ctx, "gcloud", args...).CombinedOutput()
+	return strings.TrimSpace(string(out)), err
+}
+
+func vmStatus(name, zone string) string {
+	out, _ := gcloud(time.Minute, "instances", "describe", name, "--zone="+zone, "--format=value(status)")
+	return out
+}
+
+// watchLeader notes when a member other than lead first leads, as seen from witness.
+func (l lab) watchLeader(witness, lead string, start time.Time) (stop func() float64) {
+	done, got := make(chan struct{}), make(chan float64, 1)
+	go func() {
+		var seen float64
+		for {
+			select {
+			case <-done:
+				got <- seen
+				return
+			case <-time.After(2 * time.Second):
+			}
+			if n := l.leader(witness); n != "" && n != lead && seen == 0 {
+				seen = time.Since(start).Seconds()
+			}
+		}
+	}()
+	return func() float64 { close(done); return <-got }
+}
+
+// cloudFault does f to target's VM. A detached timer resumes it even if this
+// process dies; a suspended VM is not billed as running but never comes back alone.
+func (l lab) cloudFault(f fault, target, witness, lead string, dur time.Duration, e *entry) error {
+	zone, err := gcloud(time.Minute, "instances", "list", "--filter=name="+target, "--format=value(zone.basename())")
+	if err != nil || zone == "" {
+		return fmt.Errorf("no zone for %s: %v %s", target, err, zone)
+	}
+	start := time.Now()
+	stop := l.watchLeader(witness, lead, start)
+	defer func() { e.NewLeaderAfter = stop() }()
+	switch f.cloud {
+	case "migrate":
+		out, err := gcloud(10*time.Minute, "instances", "simulate-maintenance-event", target, "--zone="+zone)
+		if err != nil {
+			return fmt.Errorf("simulate-maintenance-event: %w: %s", err, out)
+		}
+		e.Note = fmt.Sprintf("the event took %s", time.Since(start).Round(time.Second))
+	case "suspend":
+		resume := fmt.Sprintf("sleep %d; gcloud compute --project=%s instances resume %s --zone=%s --quiet", int((dur + 12*time.Minute).Seconds()), os.Getenv("PROJECT"), target, zone)
+		timer := exec.Command("sh", "-c", resume)
+		timer.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := timer.Start(); err != nil {
+			return err
+		}
+		// the command may return while the VM is still SUSPENDING (minutes)
+		gcloud(10*time.Minute, "instances", "suspend", target, "--zone="+zone, "--quiet")
+		for end := time.Now().Add(8 * time.Minute); vmStatus(target, zone) != "SUSPENDED"; time.Sleep(5 * time.Second) {
+			if time.Now().After(end) {
+				return errors.New("never reached SUSPENDED")
+			}
+		}
+		suspended := time.Now()
+		time.Sleep(dur)
+		if out, err := gcloud(10*time.Minute, "instances", "resume", target, "--zone="+zone, "--quiet"); err != nil {
+			return fmt.Errorf("resume: %w: %s", err, out)
+		}
+		e.Note = fmt.Sprintf("suspended %s, until suspension took %s", time.Since(suspended).Round(time.Second), suspended.Sub(start).Round(time.Second))
+	}
+	return nil
+}
+
 type entry struct {
 	Fault    string `json:"fault"`
 	Target   string `json:"target"`
@@ -188,6 +275,7 @@ type entry struct {
 	// NewLeaderAfter is seconds from injection to another leader; 0 if none.
 	NewLeaderAfter float64 `json:"new_leader_after_s,omitempty"`
 	After          string  `json:"leader_after"`
+	Note           string  `json:"note,omitempty"`
 	SettledAfter   float64 `json:"settled_after_revert_s"`
 	Error          string  `json:"error,omitempty"`
 }
@@ -201,11 +289,12 @@ func plan(names string, rng *rand.Rand) ([]fault, error) {
 		return out, nil
 	}
 	for _, n := range strings.Split(names, ",") {
-		i := slices.IndexFunc(faults, func(f fault) bool { return f.name == n })
+		all := slices.Concat(faults, cloudFaults)
+		i := slices.IndexFunc(all, func(f fault) bool { return f.name == n })
 		if i < 0 {
 			return nil, fmt.Errorf("unknown fault %q", n)
 		}
-		out = append(out, faults[i])
+		out = append(out, all[i])
 	}
 	return out, nil
 }
@@ -277,18 +366,24 @@ func run() error {
 		}
 		e := entry{Fault: f.name, Target: target, Leader: lead, Injected: time.Now().UnixNano()}
 		fmt.Printf("%s  %s on %s (leader %s)\n", time.Now().UTC().Format("15:04:05"), f.name, target, lead)
-		armed := script(f, peers, *dur, rng)
-		for _, m := range targets {
-			if _, err := l.sh(m, armed); err != nil {
-				return fmt.Errorf("arming %s: %w", f.name, err)
+		if f.cloud != "" {
+			if err := l.cloudFault(f, target, witness, lead, *dur, &e); err != nil {
+				return fmt.Errorf("%s: %w", f.name, err)
 			}
-		}
-		start := time.Now()
-		for time.Since(start) < *dur+2*time.Second {
-			if n := l.leader(witness); n != "" && n != lead && e.NewLeaderAfter == 0 {
-				e.NewLeaderAfter = time.Since(start).Seconds()
+		} else {
+			armed := script(f, peers, *dur, rng)
+			for _, m := range targets {
+				if _, err := l.sh(m, armed); err != nil {
+					return fmt.Errorf("arming %s: %w", f.name, err)
+				}
 			}
-			time.Sleep(time.Second)
+			start := time.Now()
+			for time.Since(start) < *dur+2*time.Second {
+				if n := l.leader(witness); n != "" && n != lead && e.NewLeaderAfter == 0 {
+					e.NewLeaderAfter = time.Since(start).Seconds()
+				}
+				time.Sleep(time.Second)
+			}
 		}
 		reverted := time.Now()
 		e.After, err = l.settle(3 * time.Minute)
