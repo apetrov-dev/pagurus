@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+Test tooling only (`lab/cloud/`); the agent is unchanged from v0.2.2.
+
+- Faults that suspend or live-migrate the leader's GCE VM (on-demand VMs). On resume the old workload runs
+  0.8–4.5 s while a peer already serves: the agent does not detect a resume.
+- The lab clears stray `incus-compose` image lock volumes between faults (left on several members, they make
+  every start fail on all but one, so no handover could happen).
+- The checker takes the clock error from the chrony samples near an overlap, not the worst of the run.
+- `TTL=` for `lab/up.sh`.
+
 ## v0.2.2
 
 One fix in the agent; the rest is test tooling.
