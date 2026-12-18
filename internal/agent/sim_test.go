@@ -1465,6 +1465,8 @@ func TestRestartBudgetIsPerWindow(t *testing.T) {
 				}
 			}
 			if tc.giveUpTo == "" {
+				// the second blip's restart in place may still be between stop and start
+				h.waitRunning("node1", 10*time.Second)
 				h.holdOne("node1", 2*time.Second)
 			} else {
 				h.waitRunning(tc.giveUpTo, 20*time.Second)
