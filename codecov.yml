@@ -1,0 +1,9 @@
+# Coverage is of the product: the agent, its backends and the CLI.
+# Left out: code that exists to test or to run the lab, which no unit test of
+# its own package would cover (the helpers are used by other packages' tests,
+# the lab tooling is exercised by cloud runs, see docs/06_lab.md).
+ignore:
+  - "internal/fence/fencetest"
+  - "internal/testutil"
+  - "cmd/blackhole-proxy"
+  - "lab"
