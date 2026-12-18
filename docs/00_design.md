@@ -82,11 +82,14 @@ re-checks every instance's `location` after every `up`.
 
 2. **The leader stops itself before its lease can expire.** This is conch's guarantee
    (conch [`docs/03_elect.md`](https://github.com/apetrov-dev/conch/blob/main/docs/03_elect.md) § Fencing). conch tracks `ValidUntil`: the send time of the newest renewal
-   that succeeded, plus the TTL, on this host's monotonic clock. etcd extends a lease from the
-   moment it *receives* the renewal, so `ValidUntil` can never be later than the real expiry.
-   conch's guardian starts the fence (`pagurus fence-self`) at loss detection, and at the
-   latest at `ValidUntil − fence budget − 1 s`, whatever the term is doing. The fence runs the
-   member's **self-fence chain** (§ Fences). The default chain is:
+   that succeeded, plus the TTL, on `CLOCK_BOOTTIME`, which counts time spent suspended (conch
+   after v0.6.2; before, a suspended leader resumed with a stale bound, § Suspend). etcd extends a
+   lease from the moment it *receives* the renewal, so `ValidUntil` can never be later than the
+   real expiry. conch's guardian starts the fence (`pagurus fence-self`) at loss detection, and at the
+   latest at `ValidUntil − fence budget − 1 s`, whatever the term is doing. `fence-self` first
+   **freezes** the local copy (`cgroup.freeze`; `SIGSTOP` to a VM's qemu), so it stops
+   executing within milliseconds, then runs the member's **self-fence chain** (§ Fences). The
+   default chain is:
    - `incus stop --force` on the local project, within `stop_budget`;
    - then **`cgroup.kill`** on `lxc.payload.<project>_*`, within `kill_budget`. This needs no
      Incus daemon and no cluster quorum, which matters because a partitioned member's Incus has
@@ -188,6 +191,31 @@ In the sim, a leader paused in step 1 while it lost the office no longer starts 
 (`TestPausedStart`; before the change, it started a second copy). A pause *inside* the launch
 call still lets a late copy start. The re-check stops it within milliseconds: in `TestPausedLaunchWindow`, 2 ms of overlap,
 against 57 ms without the re-check (and up to `audit_interval`, 30 s, before conch).
+
+## Suspend
+
+A leader's host that is suspended (ACPI S3, a GCE guest suspend) stops everything, the
+workload included, and resumes it all at once. If it slept past its lease, a peer has fenced
+it by assumption (`proceed`, after `unverified_wait`) and runs the workload; the resumed copy
+must stop before it does anything.
+
+- **conch sees the suspend** (conch `docs/02_core.md` § 2.2): the lease bound is on
+  `CLOCK_BOOTTIME`, and its deadlines are re-read every 100 ms, so loss is declared and
+  `fence-self` started within ~100 ms of resume. Before, conch's bound was on
+  `CLOCK_MONOTONIC`, which stops in a suspend, and the old copy ran until the next renewal
+  failed: 0.8, 1.7 and 4.5 s next to the new leader's in three 100 s GCE suspends (chaos run
+  2026-12-18).
+- **`fence-self` freezes first**, before its chain: right after resume the Incus cluster
+  database may not answer, and `incus-stop` would wait on it for its budget while the copy
+  runs. Freezing needs neither incusd nor quorum: 0.3 ms to `frozen 1` on cgroup2
+  (`TestFreezeThenKillOnRealCgroups`). Frozen tasks still die from `cgroup.kill` and
+  `SIGKILL`, and a frozen copy still counts as running, so the confirm is unchanged. A chain
+  that cannot confirm a stop is not preceded by a freeze, so nothing is left frozen for want
+  of a kill. If a chain that can confirm fails anyway, the copy stays frozen and the usual
+  rules (watchdog, startup fence, peers) apply.
+- **Not covered:** a hypervisor pause that the guest is not told about. All the guest's
+  clocks stop, and the first sign is a failed renewal, up to TTL/3 after resume.
+- A suspend shorter than what is left of the lease changes nothing: the lease is still held.
 
 ## Backend stalls
 

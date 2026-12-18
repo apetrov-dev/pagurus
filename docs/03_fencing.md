@@ -19,6 +19,10 @@ chain the member runs on itself before its lease can expire. It stops at the fir
 }
 ```
 
+- **Before the chain:** `fence-self` freezes the local copy (`cgroup.freeze` on each
+  `lxc.payload.<project>_*`, `SIGSTOP` to each verified qemu) when the chain can confirm a stop,
+  so the copy stops executing at once whatever the first fence waits on (`00_design.md` §
+  Suspend). It is not a fence: it confirms nothing, and the chain runs as configured.
 - **Absent:** `incus-stop` (`self_fence.stop_budget`) then `cgroup-kill`
   (`self_fence.kill_budget`), exactly the prototype's behaviour. Set either `self_fence` or
   `fences.self`, not both.

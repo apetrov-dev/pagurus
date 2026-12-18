@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.2.4
+
+A leader whose VM was suspended and resumed no longer runs its old copy next to the new leader's.
+
+- **Suspend (chaos finding, 2026-12-18).** A leader suspended past its lease resumed with its old copy
+  running for 0.8–4.5 s next to the new leader's. The cause was conch's lease bound on `CLOCK_MONOTONIC`,
+  which stops in a suspend; conch (v0.6.3) keeps it on `CLOCK_BOOTTIME` and polls its deadlines, so it fences
+  within ~100 ms of resume. `fence-self` now freezes the local copy before its chain, so the copy stops
+  executing within milliseconds while the chain's first fence may still wait on Incus. On cloud VMs the old
+  copy was frozen 36–284 ms after resume in 12 of 12 suspends, with no certain overlap. Design § Suspend.
+  Known: Incus thaws a frozen container before stopping it, so the copy can run again for ~0.25 s until the
+  stop completes; and a short suspend can still end the term when no renewal has succeeded for TTL/2.
+
 ## v0.2.3
 
 One fix in the agent; the rest is test tooling.

@@ -453,6 +453,50 @@ func (d *Driver) Kill(ctx context.Context, member string) error {
 	}
 }
 
+// Freeze stops this member's local copy from executing, at once and without
+// Incus: it writes cgroup.freeze on each populated lxc.payload cgroup of the
+// project, and sends SIGSTOP through a pidfd to each verified qemu. fence-self
+// does this before its chain, so the copy stops running within milliseconds of
+// the fence starting, however long the chain's first fence takes (an
+// incus-stop right after a resume can wait seconds on the cluster database).
+// It does not wait for the freeze to settle and stops nothing for good:
+// frozen tasks still die from cgroup.kill or SIGKILL, and Confirm still
+// counts a frozen copy as running. It returns what it froze.
+func (d *Driver) Freeze(member string) ([]string, error) {
+	names, err := d.localContainers(member)
+	if err != nil {
+		return nil, err
+	}
+	pfx := d.payloadPrefix(member)
+	var errs []error
+	var froze []string
+	for _, n := range names {
+		err := os.WriteFile(filepath.Join(d.o.CgroupRoot, pfx+n, "cgroup.freeze"), []byte("1"), 0)
+		switch {
+		case err == nil:
+			froze = append(froze, n)
+		case !errors.Is(err, os.ErrNotExist):
+			errs = append(errs, fmt.Errorf("freeze %s: %w", n, err))
+		}
+	}
+	vms, err := qemuproc.Live(d.o.RunRoot, d.Project(member))
+	defer qemuproc.CloseAll(vms)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, v := range vms {
+		err := unix.PidfdSendSignal(v.FD, unix.SIGSTOP, nil, 0)
+		switch {
+		case err == nil:
+			froze = append(froze, v.Instance)
+		case !errors.Is(err, unix.ESRCH):
+			errs = append(errs, fmt.Errorf("SIGSTOP qemu %d (%s): %w", v.PID, v.Instance, err))
+		}
+	}
+	slices.Sort(froze)
+	return froze, errors.Join(errs...)
+}
+
 // IPv4 returns the first global IPv4 address of instance name in member's
 // project.
 func (d *Driver) IPv4(ctx context.Context, member, name string) (string, error) {

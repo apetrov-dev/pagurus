@@ -788,6 +788,18 @@ func cmdFenceSelf(cfg *config.Config, rt *incus.Driver, member string, log *slog
 		t.Types = fallbackTypes(cfg)
 	}
 	log = log.With("member", member, "reason", os.Getenv("CONCH_FENCE_REASON"), "rev", os.Getenv("CONCH_REV"))
+	// Freeze first: the copy stops executing within milliseconds, without
+	// Incus, whatever the chain's first fence then waits on (an incus-stop
+	// right after a resume can wait seconds on the cluster database). Only
+	// ahead of a chain that can confirm a stop, so a frozen copy is always
+	// followed by one that kills it.
+	if chain.Verified(t) {
+		fstart := time.Now()
+		froze, err := rt.Freeze(member)
+		if len(froze) > 0 || err != nil {
+			log.Info("fence-self froze the local copy", "instances", froze, "err", err, "took", time.Since(fstart).Round(time.Microsecond))
+		}
+	}
 	res := chain.Run(context.Background(), t, log)
 	if !res.Stopped {
 		log.Error("fence-self did not confirm", "chain", res.String())

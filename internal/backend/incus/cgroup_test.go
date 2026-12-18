@@ -260,3 +260,125 @@ func TestKillLeavesVMsToQemuKill(t *testing.T) {
 		t.Fatal("cgroup-kill killed a VM's qemu")
 	}
 }
+
+// TestFreezeStopsOnlyThisProjectsCopy: fence-self's first move freezes this
+// member's containers and stops its VMs' qemu, and touches nothing else.
+func TestFreezeStopsOnlyThisProjectsCopy(t *testing.T) {
+	cg := fencetest.FakeCgroupFS(t)
+	cg.Run(t, "p-node1", "web")
+	cg.Run(t, "p-node1", "gone")
+	cg.SetPopulated(t, "p-node1", "gone", false)
+	cg.Run(t, "p-node2", "web") // another member's project
+	run := t.TempDir()
+	vm := fencetest.FakeQemu(t, run, "p-node1", "vm")
+	other := fencetest.FakeQemu(t, run, "p-node2", "vm")
+
+	froze, err := runDriver(cg, run).Freeze("node1")
+	if err != nil || !slices.Equal(froze, []string{"vm", "web"}) {
+		t.Fatalf("Freeze = %v %v, want [vm web]", froze, err)
+	}
+	if !cg.Frozen("p-node1", "web") {
+		t.Fatal("container not frozen")
+	}
+	if cg.Frozen("p-node1", "gone") || cg.Frozen("p-node2", "web") {
+		t.Fatal("froze a stopped container or another member's")
+	}
+	if procState(t, vm.Cmd.Process.Pid) != 'T' {
+		t.Fatal("qemu not stopped")
+	}
+	if procState(t, other.Cmd.Process.Pid) == 'T' {
+		t.Fatal("stopped another member's qemu")
+	}
+	// Frozen is not stopped: the self chain's confirm still sees it running,
+	// and its kill still takes.
+	if got, _ := runDriver(cg, run).LocalRunning("node1"); !slices.Equal(got, []string{"vm", "web"}) {
+		t.Fatalf("LocalRunning after Freeze = %v, want [vm web]", got)
+	}
+	_ = vm.Cmd.Process.Kill()
+	for deadline := time.Now().Add(5 * time.Second); vm.Alive(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("a stopped qemu survived SIGKILL")
+		}
+	}
+}
+
+// procState is the state letter in /proc/<pid>/stat.
+func procState(t *testing.T, pid int) byte {
+	t.Helper()
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := strings.LastIndexByte(string(b), ')')
+	return b[i+2]
+}
+
+// TestFreezeThenKillOnRealCgroups runs against the kernel's cgroup2, in a
+// cgroup delegated to the test user (PAGURUS_TEST_CGROUP, e.g. a
+// `systemd-run --user --scope -p Delegate=yes` scope's own directory): a
+// frozen copy stops executing, still counts as running, and cgroup.kill still
+// empties it. Skipped without one.
+func TestFreezeThenKillOnRealCgroups(t *testing.T) {
+	root := os.Getenv("PAGURUS_TEST_CGROUP")
+	if root == "" {
+		t.Skip("PAGURUS_TEST_CGROUP not set")
+	}
+	dir, err := os.MkdirTemp(root, "lxc.payload.p-node1_web")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// MkdirTemp appends a random suffix; Incus's names are <project>_<instance>.
+	name := strings.TrimPrefix(filepath.Base(dir), "lxc.payload.p-node1_")
+	t.Cleanup(func() { _ = os.Remove(dir) })
+	tick := filepath.Join(t.TempDir(), "tick")
+	cmd := exec.Command("sh", "-c", `i=0; while :; do i=$((i+1)); echo $i > "$0"; sleep 0.01; done`, tick)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(strconv.Itoa(cmd.Process.Pid)), 0); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	d := incus.New(incus.Options{ProjectPrefix: "p", CgroupRoot: root, RunRoot: t.TempDir(), API: fencetest.NewFakeIncus("node1")})
+
+	start := time.Now()
+	froze, err := d.Freeze("node1")
+	if err != nil || !slices.Equal(froze, []string{name}) {
+		t.Fatalf("Freeze = %v %v, want [%s]", froze, err, name)
+	}
+	for !strings.Contains(readFile(t, filepath.Join(dir, "cgroup.events")), "frozen 1") {
+		if time.Since(start) > 2*time.Second {
+			t.Fatal("not frozen after 2s")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Logf("frozen %v after Freeze", time.Since(start).Round(time.Microsecond))
+	n1 := readFile(t, tick)
+	time.Sleep(300 * time.Millisecond)
+	if n2 := readFile(t, tick); n1 != n2 {
+		t.Fatalf("a frozen copy kept running: tick %q -> %q", strings.TrimSpace(n1), strings.TrimSpace(n2))
+	}
+	if got, _ := d.LocalRunning("node1"); !slices.Equal(got, []string{name}) {
+		t.Fatalf("LocalRunning = %v: a frozen copy must count as running", got)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	kstart := time.Now()
+	if err := d.Kill(ctx, "node1"); err != nil {
+		t.Fatalf("cgroup.kill of a frozen copy: %v", err)
+	}
+	t.Logf("frozen copy killed in %v", time.Since(kstart).Round(time.Microsecond))
+	if got, _ := d.LocalRunning("node1"); len(got) != 0 {
+		t.Fatalf("LocalRunning after Kill = %v", got)
+	}
+}
+
+func readFile(t *testing.T, p string) string {
+	t.Helper()
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}

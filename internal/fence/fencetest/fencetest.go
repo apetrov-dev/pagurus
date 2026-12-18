@@ -88,7 +88,16 @@ func (c *CgroupFS) Run(t testing.TB, project, name string) {
 	if err := os.WriteFile(filepath.Join(d, "cgroup.kill"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(d, "cgroup.freeze"), []byte("0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	c.SetPopulated(t, project, name, true)
+}
+
+// Frozen reports whether anything wrote "1" to the container's cgroup.freeze.
+func (c *CgroupFS) Frozen(project, name string) bool {
+	b, err := os.ReadFile(filepath.Join(c.dir(project, name), "cgroup.freeze"))
+	return err == nil && strings.TrimSpace(string(b)) == "1"
 }
 
 // SetProcs writes the container's cgroup.procs.
