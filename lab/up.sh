@@ -164,7 +164,8 @@ on "$first" "incus cluster list -f csv -c n,s"
 log "pagurus: whoami on $LAB-1..3"
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
   --argjson e "$(tr ',' '\n' <<<"$eps" | jq -R . | jq -s .)" \
-  '.members = $m | .prefer = $m | .etcd.endpoints = $e' examples/whoami/pagurus.json)
+  --arg ttl "${TTL:-}" \
+  '.members = $m | .prefer = $m | .etcd.endpoints = $e | if $ttl != "" then .lease.ttl = $ttl else . end' examples/whoami/pagurus.json)
 for m in "${members[@]}"; do
   on "$m" "mkdir -p /etc/pagurus/whoami"
   push examples/whoami/compose.yaml "$m" /etc/pagurus/whoami/compose.yaml

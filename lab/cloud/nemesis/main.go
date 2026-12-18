@@ -295,6 +295,24 @@ func (l lab) followAddress(target, zone string, e *entry) {
 	os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600)
 }
 
+// cleanLocks removes incus-compose's image lock volume from every member. It is
+// meant to exist on one member at most; when the three members first prepare at
+// once, each makes its own and incus-compose then fails on every member but one
+// ("More than one cluster member has a volume"), so a failover could never start the
+// workload. Found 2026-12-18; run between faults and noted in the timeline, so the
+// lab never hides it.
+func (l lab) cleanLocks() string {
+	var removed []string
+	for _, h := range l.hosts {
+		out, _ := l.sh(h.name, `n=0; for m in $(incus cluster list -f csv -c n); do incus storage volume delete default vol-ic-image-lock --project incus-compose-cache --target $m 2>/dev/null && n=$((n+1)); done; echo $n`)
+		if n := strings.TrimSpace(out); n != "" && n != "0" {
+			removed = append(removed, h.name+":"+n)
+		}
+		break // one member sees the whole cluster
+	}
+	return strings.Join(removed, ",")
+}
+
 type entry struct {
 	Fault    string `json:"fault"`
 	Target   string `json:"target"`
@@ -304,6 +322,7 @@ type entry struct {
 	NewLeaderAfter float64 `json:"new_leader_after_s,omitempty"`
 	After          string  `json:"leader_after"`
 	Note           string  `json:"note,omitempty"`
+	LocksRemoved   string  `json:"locks_removed,omitempty"`
 	SettledAfter   float64 `json:"settled_after_revert_s"`
 	Error          string  `json:"error,omitempty"`
 }
@@ -392,7 +411,8 @@ func run() error {
 				witness = h.name
 			}
 		}
-		e := entry{Fault: f.name, Target: target, Leader: lead, Injected: time.Now().UnixNano()}
+		locks := l.cleanLocks()
+		e := entry{Fault: f.name, Target: target, Leader: lead, Injected: time.Now().UnixNano(), LocksRemoved: locks}
 		fmt.Printf("%s  %s on %s (leader %s)\n", time.Now().UTC().Format("15:04:05"), f.name, target, lead)
 		if f.cloud != "" {
 			if err := l.cloudFault(f, target, witness, lead, *dur, &e); err != nil {
