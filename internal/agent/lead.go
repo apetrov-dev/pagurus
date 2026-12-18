@@ -196,12 +196,14 @@ type termState struct {
 // over.
 type superviseState struct {
 	// Restarts: when this term restarted the workload, within the restart window.
-	Restarts    []time.Time `json:"restart_times"`
-	Failures    int         `json:"failures"`
-	Healthy     bool        `json:"healthy"`
-	EverHealthy bool        `json:"ever_healthy"`
-	Applied     string      `json:"applied"`     // the refresh request this term has applied
-	AckPending  string      `json:"ack_pending"` // a refresh to acknowledge once healthy
+	Restarts []time.Time `json:"restart_times"`
+	// EndpointPending: the last publish did not complete; retried on each healthy tick.
+	EndpointPending bool   `json:"endpoint_pending,omitempty"`
+	Failures        int    `json:"failures"`
+	Healthy         bool   `json:"healthy"`
+	EverHealthy     bool   `json:"ever_healthy"`
+	Applied         string `json:"applied"`     // the refresh request this term has applied
+	AckPending      string `json:"ack_pending"` // a refresh to acknowledge once healthy
 	// NextRound: replication's next snapshot round.
 	NextRound time.Time `json:"next_round"`
 	StartedAt time.Time `json:"started_at"`
@@ -682,19 +684,30 @@ func (t *termState) authorised(ctx context.Context) error {
 	return nil
 }
 
+// publish puts the workload's addresses in etcd. A write that times out or an
+// address Incus can't give yet leaves sv.EndpointPending set, and supervise tries
+// again on its next healthy tick: a single try once cost whole terms their endpoint
+// (2026-12-18: four times in 12 h of fault runs, found by the chaos soak).
 func (t *termState) publish() {
 	a := t.a
+	complete := true
 	ep := coord.Endpoint{Member: a.member, Epoch: t.epoch, Addresses: map[string]string{}}
 	if insts, err := a.site.List(t.op, a.member); err == nil {
 		for _, in := range insts {
 			if ip, err := a.site.IPv4(t.op, a.member, in.Name); err == nil {
 				ep.Addresses[in.Name] = ip
+			} else {
+				complete = false
 			}
 		}
+	} else {
+		complete = false
 	}
 	if err := a.co.Guarded(t.op, t.epoch, t.lease, a.co.OpPutEndpoint(ep, t.lease)); err != nil {
-		t.log.Warn("cannot publish endpoint", "err", err)
+		t.log.Warn("cannot publish endpoint; will retry", "err", err)
+		complete = false
 	}
+	t.sv.EndpointPending = !complete
 }
 
 func (t *termState) health() error {
@@ -925,6 +938,9 @@ func (t *termState) supervise(resumed bool) {
 				a.mu.Unlock()
 			}
 			sv.Healthy, sv.EverHealthy, sv.Failures = true, true, 0
+			if sv.EndpointPending {
+				t.publish()
+			}
 			if sv.AckPending != "" {
 				if perr := a.co.PutString(t.op, a.co.RefreshDoneKey(), sv.AckPending); perr == nil {
 					t.log.Info("refresh done", "token", sv.AckPending)

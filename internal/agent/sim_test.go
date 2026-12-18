@@ -64,6 +64,8 @@ type simMember struct {
 	// 2026-10-14: "DNSWatcher: updating dnsmasq records ... peer node is
 	// down" while another member was offline).
 	upErrRuns bool
+	// ipv4Errs: the next that many IPv4 lookups fail (the instance has no address yet).
+	ipv4Errs int
 	// prepareFail: `up --no-start --recreate` deletes the instance and the
 	// create fails "In use" (an incusd that leaked the volume's mount
 	// refcount after a cgroup-kill fence), until incusd restarts.
@@ -446,9 +448,19 @@ func (r *simRT) Kill(_ context.Context, m string) error {
 	return nil
 }
 
-func (r *simRT) IPv4(ctx context.Context, _, _ string) (string, error) {
+func (r *simRT) IPv4(ctx context.Context, member, _ string) (string, error) {
 	if err := r.stall(ctx, true); err != nil {
 		return "", err
+	}
+	r.c.mu.Lock()
+	m := r.c.m[member]
+	fail := m != nil && m.ipv4Errs > 0
+	if fail {
+		m.ipv4Errs--
+	}
+	r.c.mu.Unlock()
+	if fail {
+		return "", errors.New("instance has no address yet")
 	}
 	return "192.0.2.1", nil
 }
@@ -1473,4 +1485,18 @@ func TestRestartBudgetIsPerWindow(t *testing.T) {
 			}
 		})
 	}
+}
+
+// An address Incus cannot give at the first publish must not cost the term its
+// endpoint: it is published on a later healthy tick (chaos soak 2026-12-18: the key
+// stayed empty for whole terms after a failed first publish).
+func TestEndpointIsRepublishedWhenTheFirstPublishWasIncomplete(t *testing.T) {
+	h := newHarness(t, nil)
+	h.sim.set("node1", func(m *simMember) { m.ipv4Errs = 2 })
+	h.startAll()
+	h.waitRunning("node1", 10*time.Second)
+	h.waitFor("node1's endpoint carries its address", 20*time.Second, func() bool {
+		ep, err := h.coord().GetEndpoint(context.Background())
+		return err == nil && ep != nil && ep.Member == "node1" && len(ep.Addresses) > 0
+	})
 }

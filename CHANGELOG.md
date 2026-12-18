@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The workload's address is published again on the next healthy tick when the first publish did not complete
+  (a write that timed out, or an instance without an address yet). It was tried once, and a failure left the
+  endpoint key empty for the whole term; four times in 12 hours of fault runs on cloud VMs (2026-12-18).
+
 Test tooling only (`lab/cloud/`); the agent is unchanged from v0.2.2.
 
 - Faults that suspend or live-migrate the leader's GCE VM (on-demand VMs). On resume the old workload runs
