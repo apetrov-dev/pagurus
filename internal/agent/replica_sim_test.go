@@ -665,7 +665,11 @@ func TestReplicaFailoverPrefersTheFreshestCopy(t *testing.T) {
 	h.waitFor("followers pulled", 10*time.Second, func() bool { return h.pulledFromLeader("node1") && h.pulledFromLeader("node3") })
 	h.nodes["node1"].crash() // node1 stops pulling: its copy ages
 	time.Sleep(3 * time.Second)
-	h.waitFor("node3 pulled again", 5*time.Second, func() bool { return h.pulledFromLeader("node3") })
+	// not merely "node3 has pulled": its copy must be fresher than node1's, or a
+	// slow round (CI, a loaded host) leaves them equal and the test asserts nothing real
+	h.waitFor("node3's copy is fresher than node1's", 15*time.Second, func() bool {
+		return h.replStat(func(r *simRepl) int { return int(r.pulled["node3"]) }) > h.replStat(func(r *simRepl) int { return int(r.pulled["node1"]) })
+	})
 	h.powerOff("node2")
 	h.start("node1", nil) // node1 is preferred over node3
 	h.waitRunning("node3", 60*time.Second)
