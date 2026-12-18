@@ -80,3 +80,15 @@ func TestNothingToJudge(t *testing.T) {
 		t.Fatal("an empty recording was accepted")
 	}
 }
+
+func TestErrorBoundIsLocalInTime(t *testing.T) {
+	s := int64(time.Second)
+	a := recording{member: "a", err: 60 * s, errs: []errAt{{0, 60 * s}, {100 * s, 1000}},
+		running: map[string][]span{"w": {{100 * s, 105 * s}}}}
+	b := recording{member: "b", err: 1000, errs: []errAt{{100 * s, 1000}},
+		running: map[string][]span{"w": {{103 * s, 110 * s}}}}
+	got := overlaps([]recording{a, b})
+	if len(got) != 1 || !got[0].certain {
+		t.Fatalf("a 2 s overlap long after a's bad minute must be certain, got %+v", got)
+	}
+}

@@ -26,11 +26,31 @@ const maxGap = time.Second
 
 type span struct{ from, to int64 } // CLOCK_REALTIME, ns
 
+type errAt struct{ at, err int64 }
+
+// errNear is the clock error that applies to [from,to]: the worst bound of the
+// chrony samples within 20 s of it (a clock that was wrong a minute earlier, right
+// after a reboot, says nothing about now); with none nearby, the run's worst.
+func (r recording) errNear(from, to int64) int64 {
+	const reach = int64(20 * time.Second)
+	e, found := int64(0), false
+	for _, s := range r.errs {
+		if s.at >= from-reach && s.at <= to+reach {
+			e, found = max(e, s.err), true
+		}
+	}
+	if !found {
+		return r.err
+	}
+	return e
+}
+
 type recording struct {
 	member  string
 	running map[string][]span // by prefix
 	unknown []span
-	err     int64 // clock error bound, ns
+	err     int64   // the worst clock error bound of the run, ns
+	errs    []errAt // the bound at each chrony sample
 	samples int
 }
 
@@ -67,6 +87,7 @@ func read(member string, r io.Reader) (recording, error) {
 		}
 		if e, ok := clockError(x.Chrony); ok {
 			out.err, clocked = max(out.err, e), true
+			out.errs = append(out.errs, errAt{x.Real, e})
 		}
 		if x.Chrony != "" || (x.Running == nil && len(x.Error) == 0) || x.Error["chrony"] != "" {
 			continue
@@ -129,11 +150,11 @@ func overlaps(rs []recording) []overlap {
 	var out []overlap
 	for i, a := range rs {
 		for _, b := range rs[i+1:] {
-			slack := a.err + b.err
 			for prefix, as := range a.running {
 				for _, x := range as {
 					for _, y := range b.running[prefix] {
 						at := span{max(x.from, y.from), min(x.to, y.to)}
+						slack := a.errNear(at.from, at.to) + b.errNear(at.from, at.to)
 						if d := at.to - at.from; d > -slack {
 							out = append(out, overlap{prefix, a.member, b.member, at, d > slack})
 						}
