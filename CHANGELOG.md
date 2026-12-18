@@ -1,10 +1,23 @@
 # Changelog
 
-## Unreleased
+## v0.2.2
+
+One fix in the agent; the rest is test tooling.
 
 - A member cut off from the Incus cluster holds its term when incusd answers "no available cowsql
-  leader", as it does when incusd doesn't answer. It counted as an unhealthy workload, which was
-  restarted, then given up (found by a network-cut run, 2026-12-17).
+  leader", as it does when incusd doesn't answer. That answer counted as an unhealthy workload:
+  after three checks the agent restarted a running workload, then gave the office up, about a
+  minute earlier and more disruptively than the 3-minute hold the design promises. Found by a
+  network-cut run on cloud VMs; verified there with a 150 s cut (same term, no restart, no
+  failover).
+- `lab/up.sh` sets `restricted=true` on the member projects. Since v0.2.0 an unenforced pin makes a
+  member ineligible, and the lab CI had been failing since then.
+- `lab/cloud/`: the three-member lab on time-limited GCP VMs (`vms.sh`, `up.sh` with `ON=ssh`), a
+  ground-truth recorder, an overlap checker, self-reverting network, process, host and etcd
+  fault injection, a soak runner, and an `exec` peer fence that stops a GCE VM. Not part of the
+  agent or its binaries.
+- Tests use neutral member names; the pinned config-hash test is recomputed (pre-replicate code
+  gives the same value).
 
 ## v0.2.1
 
