@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The lab's members as GCP VMs that delete themselves.
 #   PROJECT=<id> lab/cloud/vms.sh up|down     then: ON=ssh lab/up.sh
-# MEMBERS="name:zone ...", TYPE, MODEL (SPOT|STANDARD), MAXRUN, STATE (key, ssh_config, hosts).
+# MEMBERS="name:zone ..." (down removes only these), TYPE, MODEL (SPOT|STANDARD), MAXRUN, STATE (key, ssh_config, hosts).
 set -euo pipefail
 : "${PROJECT:?PROJECT=<gcp project id> is required}"
 MEMBERS=${MEMBERS:-pgl-1:us-west4-a pgl-2:us-west4-b pgl-3:us-west4-c}
@@ -38,13 +38,20 @@ up() {
 }
 
 down() {
-  local name zone left
-  while read -r name zone; do
-    g instances delete "$name" --zone="$zone" --delete-disks=all --quiet
-  done < <(g instances list --format='value(name,zone.basename())')
-  left=$(g instances list --format='value(name)'; g disks list --format='value(name)')
+  # only this lab's members: another lab may share the project (a soak's teardown
+  # once deleted a one-off run's VMs)
+  local m name zone left=""
+  for m in $MEMBERS; do
+    name=${m%:*} zone=${m#*:}
+    if g instances describe "$name" --zone="$zone" --format='value(name)' >/dev/null 2>&1; then
+      g instances delete "$name" --zone="$zone" --delete-disks=all --quiet
+    fi
+  done
+  for m in $MEMBERS; do
+    left+=$(g instances list --filter="name=${m%:*}" --format='value(name)'; g disks list --filter="name=${m%:*}" --format='value(name)')
+  done
   [ -z "$left" ] || { echo "still there: $left" >&2; exit 1; }
-  echo "no instances, no disks"
+  echo "no instances, no disks of this lab"
 }
 
 case ${1:-} in up | down) "$1" ;; *) echo "usage: vms.sh up|down" >&2; exit 2 ;; esac
