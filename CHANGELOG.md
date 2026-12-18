@@ -1,19 +1,18 @@
 # Changelog
 
-## Unreleased
+## v0.2.3
+
+One fix in the agent; the rest is test tooling.
 
 - The workload's address is published again on the next healthy tick when the first publish did not complete
   (a write that timed out, or an instance without an address yet). It was tried once, and a failure left the
   endpoint key empty for the whole term; four times in 12 hours of fault runs on cloud VMs (2026-12-18).
-
-Test tooling only (`lab/cloud/`); the agent is unchanged from v0.2.2.
-
-- Faults that suspend or live-migrate the leader's GCE VM (on-demand VMs). On resume the old workload runs
-  0.8–4.5 s while a peer already serves: the agent does not detect a resume.
-- The lab clears stray `incus-compose` image lock volumes between faults (left on several members, they make
-  every start fail on all but one, so no handover could happen).
-- The checker takes the clock error from the chrony samples near an overlap, not the worst of the run.
-- `TTL=` for `lab/up.sh`.
+- Test tooling (`lab/cloud/`): faults that suspend or live-migrate the leader's GCE VM (on-demand VMs; on resume
+  the old workload runs 0.8–4.5 s while a peer already serves: the agent does not detect a resume); the lab
+  clears stray `incus-compose` image lock volumes between faults (left on several members, they make every start
+  fail on all but one, so no handover could happen); the checker takes the clock error from the chrony samples
+  near an overlap; `TTL=` for `lab/up.sh`; `vms.sh down` removes only its own members.
+- Two racy tests fixed (restart budget, failover prefers the freshest copy).
 
 ## v0.2.2
 
