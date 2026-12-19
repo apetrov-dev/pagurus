@@ -17,6 +17,8 @@
 #   IMAGE=images:ubuntu/24.04
 #   ETCD_VERSION=v3.6.12  INCUS_COMPOSE_VERSION=v1.3.5
 #   COMPOSE_ARGS=--image-cache=   words added to start.args (global incus-compose flags)
+#   KILL_FIRST=true   self_fence.kill_first (cgroup-kill before incus-stop)
+#   INCUS_COMPOSE_BIN=…   push this incus-compose binary over the release one
 #
 # The members are privileged, AppArmor-unconfined containers with nesting: a lab shortcut so the
 # nested Incus can run its own containers (confined, its cowsql socket gets refused once it does). Run it on a disposable host (or the CI job in .github/workflows/lab.yml),
@@ -100,6 +102,7 @@ setup_member() {
     curl -fsSL https://github.com/lxc/incus-compose/releases/download/$INCUS_COMPOSE_VERSION/incus-compose_\${v}_linux_$goarch.tar.gz | tar -xz -C /usr/local/bin incus-compose"
   local b
   for b in pagurus-term pagurus conch; do push "$bin/$b" "$m" "/usr/local/bin/$b" 0755; done
+  [ -z "${INCUS_COMPOSE_BIN:-}" ] || push "$INCUS_COMPOSE_BIN" "$m" /usr/local/bin/incus-compose 0755
 }
 for m in "${members[@]}"; do log "installing on $m (incus, etcd $ETCD_VERSION, incus-compose $INCUS_COMPOSE_VERSION, pagurus, conch)"; setup_member "$m" & done
 wait
@@ -171,8 +174,8 @@ log "pagurus: whoami on $LAB-1..3"
 ca=$(printf '%s\n' ${COMPOSE_ARGS:-} | jq -Rsc 'split("\n") | map(select(. != ""))')
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
   --argjson e "$(tr ',' '\n' <<<"$eps" | jq -R . | jq -s .)" \
-  --arg ttl "${TTL:-}" --argjson ca "$ca" \
-  '.members = $m | .prefer = $m | .etcd.endpoints = $e | if $ttl != "" then .lease.ttl = $ttl else . end | if $ca != [] then .start.args = $ca else . end' examples/whoami/pagurus.json)
+  --arg ttl "${TTL:-}" --argjson ca "$ca" --argjson kf "${KILL_FIRST:-false}" \
+  '.members = $m | .prefer = $m | .etcd.endpoints = $e | if $ttl != "" then .lease.ttl = $ttl else . end | if $ca != [] then .start.args = $ca else . end | if $kf then .self_fence.kill_first = true else . end' examples/whoami/pagurus.json)
 for m in "${members[@]}"; do
   on "$m" "mkdir -p /etc/pagurus/whoami"
   push examples/whoami/compose.yaml "$m" /etc/pagurus/whoami/compose.yaml

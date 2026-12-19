@@ -10,13 +10,14 @@ on:
 
 jobs:
   lab:
-    name: lab (incus ${{ matrix.incus }}, incus-compose ${{ matrix.compose }})
+    name: lab (incus ${{ matrix.incus }}, args '${{ matrix.args }}', kill_first ${{ matrix.kill || false }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - {incus: '7.7', compose: v1.3.5, args: ''}
           - {incus: '7.8', compose: v1.3.5, args: '--image-cache='}
+          - {incus: '7.7', compose: v1.3.5, args: '', kill: true}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -42,7 +43,7 @@ jobs:
           sudo iptables -P FORWARD ACCEPT
 
       - name: Lab up
-        run: sg incus-admin -c 'INCUS_PIN="1:${{ matrix.incus }}-*" INCUS_COMPOSE_VERSION=${{ matrix.compose }} COMPOSE_ARGS=${{ matrix.args }} lab/up.sh'
+        run: sg incus-admin -c 'INCUS_PIN="1:${{ matrix.incus }}-*" INCUS_COMPOSE_VERSION=${{ matrix.compose }} COMPOSE_ARGS=${{ matrix.args }} KILL_FIRST=${{ matrix.kill || 'false' }} lab/up.sh'
 
       - name: Drill
         run: sg incus-admin -c 'lab/drill.sh'
