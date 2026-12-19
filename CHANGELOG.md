@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## v0.2.5
 
+One new setting, off by default; the rest is test tooling.
+
+- Test tooling: a `kill_first` leg in CI, and `KILL_FIRST` and `INCUS_COMPOSE_BIN` for `lab/up.sh`.
 - Test tooling: the lab and CI run on Incus 7.7 and 7.8 (`INCUS_PIN`, matrix in `lab.yml`). With 7.8, incus-compose's
   image cache fails: 7.8 reads the image record from the source of a cache-to-project copy by dialling its address,
   and incus-compose sends no certificate for a unix-socket connection (`iclient.GetConnectionInfo`), so the dial is
