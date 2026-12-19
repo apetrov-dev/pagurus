@@ -161,6 +161,16 @@ EOF
 done
 on "$first" "incus cluster list -f csv -c n,s"
 
+# Incus 7.8 verifies a member's address against the cluster certificate when it
+# fetches an image through it, and the one a fresh member makes names only
+# 127.0.0.1 and ::1: every start fails with an x509 error.
+log "Incus cluster certificate (names the member addresses)"
+sans=$(for m in "${members[@]}"; do printf 'IP:%s,' "${ip[$m]}"; done)
+on "$first" "cd /tmp && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 7 \
+  -subj /CN=pagurus-lab -addext subjectAltName=${sans}IP:127.0.0.1 -keyout cluster.key -out cluster.crt 2>/dev/null \
+  && incus cluster update-certificate cluster.crt cluster.key"
+retry 30 on "$first" "[ \$(incus cluster list -f csv -c s | grep -c ONLINE) = ${#members[@]} ]"
+
 log "pagurus: whoami on $LAB-1..3"
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
   --argjson e "$(tr ',' '\n' <<<"$eps" | jq -R . | jq -s .)" \
