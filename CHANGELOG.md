@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Test tooling: the lab and CI run on Incus 7.7 and 7.8 (`INCUS_PIN`, matrix in `lab.yml`). With 7.8, incus-compose's
+  image cache fails: 7.8 reads the image record from the source of a cache-to-project copy by dialling its address,
+  and incus-compose sends no certificate for a unix-socket connection (`iclient.GetConnectionInfo`), so the dial is
+  rejected with an x509 error. The 7.8 job runs `start.args: ["--image-cache="]` (`COMPOSE_ARGS` in `lab/up.sh`), which
+  skips the cache; both pass the drills. Not a pagurus fault: any incus-compose setup on a unix socket meets it.
 - `self_fence.kill_first` (default off) runs `cgroup-kill` before `incus-stop` in the default self chain, so a
   frozen copy is ended without being thawed first (Incus thaws it, and it runs ~0.25 s until the stop completes).
 

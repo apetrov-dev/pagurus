@@ -16,6 +16,7 @@
 #   WORK_SUBNET=10.191.7    the /24 of the workload bridge inside each member
 #   IMAGE=images:ubuntu/24.04
 #   ETCD_VERSION=v3.6.12  INCUS_COMPOSE_VERSION=v1.3.5
+#   COMPOSE_ARGS=--image-cache=   words added to start.args (global incus-compose flags)
 #
 # The members are privileged, AppArmor-unconfined containers with nesting: a lab shortcut so the
 # nested Incus can run its own containers (confined, its cowsql socket gets refused once it does). Run it on a disposable host (or the CI job in .github/workflows/lab.yml),
@@ -38,8 +39,9 @@ if [ "$ON" = ssh ]; then
   members=() ip=()
   while read -r name int _; do members+=("$name"); ip[$name]=$int; done <"$STATE/hosts"
 fi
-# 7.8 (2026-12-18) fails every image fetch through a member address with an x509 error in this
-# lab; 7.7 is the last version that passed. Unpin once that is understood.
+# Incus 7.8 dials the source of an image copy between projects, and incus-compose sends no
+# certificate for it over the unix socket, so its image cache fails there; the lab then runs
+# COMPOSE_ARGS=--image-cache= (see CHANGELOG). 7.7 is the default; CI runs both.
 INCUS_PIN=${INCUS_PIN:-1:7.7-*}
 eps="${ip[${members[0]}]}:2379,${ip[${members[1]}]}:2379,${ip[${members[2]}]}:2379"
 arch=$(uname -m); case $arch in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) echo "unsupported arch $arch" >&2; exit 1 ;; esac
@@ -165,10 +167,12 @@ done
 on "$first" "incus cluster list -f csv -c n,s"
 
 log "pagurus: whoami on $LAB-1..3"
+# shellcheck disable=SC2086  # COMPOSE_ARGS is a list of words
+ca=$(printf '%s\n' ${COMPOSE_ARGS:-} | jq -Rsc 'split("\n") | map(select(. != ""))')
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
   --argjson e "$(tr ',' '\n' <<<"$eps" | jq -R . | jq -s .)" \
-  --arg ttl "${TTL:-}" \
-  '.members = $m | .prefer = $m | .etcd.endpoints = $e | if $ttl != "" then .lease.ttl = $ttl else . end' examples/whoami/pagurus.json)
+  --arg ttl "${TTL:-}" --argjson ca "$ca" \
+  '.members = $m | .prefer = $m | .etcd.endpoints = $e | if $ttl != "" then .lease.ttl = $ttl else . end | if $ca != [] then .start.args = $ca else . end' examples/whoami/pagurus.json)
 for m in "${members[@]}"; do
   on "$m" "mkdir -p /etc/pagurus/whoami"
   push examples/whoami/compose.yaml "$m" /etc/pagurus/whoami/compose.yaml
