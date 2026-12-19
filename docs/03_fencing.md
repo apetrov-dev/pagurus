@@ -26,6 +26,11 @@ chain the member runs on itself before its lease can expire. It stops at the fir
 - **Absent:** `incus-stop` (`self_fence.stop_budget`) then `cgroup-kill`
   (`self_fence.kill_budget`), exactly the prototype's behaviour. Set either `self_fence` or
   `fences.self`, not both.
+- **`self_fence.kill_first: true`** swaps that default: `cgroup-kill`, then `incus-stop`. After the freeze
+  above, `incus stop --force` thaws a container before it stops it, so the copy runs again for about
+  0.25 s (measured on a frozen container); `cgroup.kill` ends it without thawing (13 ms). Off by default,
+  because it ends the instances behind Incus's back and cgroupfs cannot see a start that is still in
+  flight. Containers only: VMs skip `cgroup-kill`, and their SIGSTOPped qemu is ended by `qemu-kill`.
 - **Empty (`"self": []`), or no fence applies** (the container fences skip VMs: a VM's qemu
   has no `lxc.payload` cgroup):
   - the member has **no verified self-fence**, and advertises it (`Caps.NoVerifiedSelfFence`);

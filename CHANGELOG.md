@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `self_fence.kill_first` (default off) runs `cgroup-kill` before `incus-stop` in the default self chain, so a
+  frozen copy is ended without being thawed first (Incus thaws it, and it runs ~0.25 s until the stop completes).
+
 ## v0.2.4
 
 A leader whose VM was suspended and resumed no longer runs its old copy next to the new leader's.

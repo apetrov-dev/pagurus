@@ -132,12 +132,19 @@ type SelfFence struct {
 	// KillBudget bounds the cgroup.kill fallback, used when Incus cannot stop
 	// the instances (e.g. this member lost the Incus cluster quorum).
 	KillBudget Duration `json:"kill_budget"`
+	// KillFirst runs cgroup.kill before `incus stop --force`. fence-self
+	// freezes the copy first, and Incus thaws a frozen container before it
+	// stops it, so the copy runs again until the stop completes (about
+	// 0.25 s); cgroup.kill ends a frozen copy without thawing it. Off by
+	// default: it ends the instances behind Incus's back, and a start that
+	// is in flight is invisible to it.
+	KillFirst bool `json:"kill_first"`
 }
 
 // Fences configures the fence chains. Self is the ordered chain a member runs
 // on itself before its lease can expire; it stops at the first fence that
 // confirms. Absent, it is incus-stop (self_fence.stop_budget) then
-// cgroup-kill (self_fence.kill_budget). An explicitly empty list means "no
+// cgroup-kill (self_fence.kill_budget), or the reverse with self_fence.kill_first. An explicitly empty list means "no
 // verified self-fence": allowed, and advertised to peers.
 //
 // Peer is the ordered chain a new leader runs against another member that may
@@ -404,8 +411,8 @@ func Parse(b []byte) (*Config, error) {
 	if err := dec.Decode(c); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
-	if c.Fences.Self != nil && (c.SelfFence.StopBudget != 0 || c.SelfFence.KillBudget != 0) {
-		return nil, fmt.Errorf("config: set either self_fence budgets or fences.self, not both")
+	if c.Fences.Self != nil && (c.SelfFence.StopBudget != 0 || c.SelfFence.KillBudget != 0 || c.SelfFence.KillFirst) {
+		return nil, fmt.Errorf("config: set either self_fence or fences.self, not both")
 	}
 	c.applyDefaults()
 	if err := c.Validate(); err != nil {
@@ -453,9 +460,11 @@ func (c *Config) applyDefaults() {
 		c.Conch.Path = "conch"
 	}
 	if c.Fences.Self == nil {
-		c.Fences.Self = &[]FenceStep{
-			{Kind: fence.KindIncusStop, Budget: c.SelfFence.StopBudget},
-			{Kind: fence.KindCgroupKill, Budget: c.SelfFence.KillBudget},
+		stop := FenceStep{Kind: fence.KindIncusStop, Budget: c.SelfFence.StopBudget}
+		kill := FenceStep{Kind: fence.KindCgroupKill, Budget: c.SelfFence.KillBudget}
+		c.Fences.Self = &[]FenceStep{stop, kill}
+		if c.SelfFence.KillFirst {
+			c.Fences.Self = &[]FenceStep{kill, stop}
 		}
 	}
 	def(&c.Fence.APITimeout, 20*time.Second)

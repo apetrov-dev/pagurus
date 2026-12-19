@@ -82,6 +82,23 @@ func TestDefaultSelfChainIsThePrototypes(t *testing.T) {
 	}
 }
 
+func TestKillFirstSwapsTheDefaultChain(t *testing.T) {
+	c, err := parse(`"self_fence": {"stop_budget": "4s", "kill_budget": "1s", "kill_first": true}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := c.SelfFences()
+	if len(got) != 2 || got[0].Kind != "cgroup-kill" || got[0].Budget != time.Second || got[1].Kind != "incus-stop" || got[1].Budget != 4*time.Second {
+		t.Fatalf("kill_first chain %+v, want cgroup-kill 1s then incus-stop 4s", got)
+	}
+	if c.SelfFenceLead() != 5*time.Second {
+		t.Fatalf("lead %v, want the same 5s as the default order", c.SelfFenceLead())
+	}
+	if _, err := parse(`"self_fence": {"kill_first": true}, "fences": {"self": []}`); err == nil {
+		t.Fatal("kill_first with fences.self must be refused")
+	}
+}
+
 func TestExplicitSelfChain(t *testing.T) {
 	c, err := parse(`"fences": {"self": [{"kind": "exec", "budget": "2s", "command": ["/bin/plug", "{member}"]}, {"kind": "cgroup-kill", "budget": "3s"}]}`)
 	if err != nil {
