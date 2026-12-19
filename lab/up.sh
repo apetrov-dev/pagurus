@@ -169,7 +169,9 @@ sans=$(for m in "${members[@]}"; do printf 'IP:%s,' "${ip[$m]}"; done)
 on "$first" "cd /tmp && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 7 \
   -subj /CN=pagurus-lab -addext subjectAltName=${sans}IP:127.0.0.1 -keyout cluster.key -out cluster.crt 2>/dev/null \
   && incus cluster update-certificate cluster.crt cluster.key"
-retry 30 on "$first" "[ \$(incus cluster list -f csv -c s | grep -c ONLINE) = ${#members[@]} ]"
+# The daemon hands the old certificate to image fetches until it restarts.
+for m in "${members[@]}"; do on "$m" "systemctl restart incus"; done
+retry 60 on "$first" "[ \$(incus cluster list -f csv -c s | grep -c ONLINE) = ${#members[@]} ]"
 
 log "pagurus: whoami on $LAB-1..3"
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \
