@@ -92,7 +92,7 @@ setup_member() {
     mkdir -p /etc/apt/keyrings && curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
     . /etc/os-release
     printf 'Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/stable\nSuites: %s\nComponents: main\nArchitectures: $goarch\nSigned-By: /etc/apt/keyrings/zabbly.asc\n' \"\$VERSION_CODENAME\" >/etc/apt/sources.list.d/zabbly-incus-stable.sources
-    apt-get -qq update && apt-get -qq install -y 'incus=$INCUS_PIN' 'incus-client=$INCUS_PIN' >/dev/null
+    apt-get -qq update && apt-get -qq install -y 'incus=$INCUS_PIN' 'incus-client=$INCUS_PIN' 'incus-base=$INCUS_PIN' >/dev/null
     curl -fsSL https://github.com/etcd-io/etcd/releases/download/$ETCD_VERSION/etcd-$ETCD_VERSION-linux-$goarch.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 etcd-$ETCD_VERSION-linux-$goarch/etcd etcd-$ETCD_VERSION-linux-$goarch/etcdctl
     v=${INCUS_COMPOSE_VERSION#v}
     curl -fsSL https://github.com/lxc/incus-compose/releases/download/$INCUS_COMPOSE_VERSION/incus-compose_\${v}_linux_$goarch.tar.gz | tar -xz -C /usr/local/bin incus-compose"
