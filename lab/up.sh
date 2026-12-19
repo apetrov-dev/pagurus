@@ -38,6 +38,9 @@ if [ "$ON" = ssh ]; then
   members=() ip=()
   while read -r name int _; do members+=("$name"); ip[$name]=$int; done <"$STATE/hosts"
 fi
+# 7.8 (2026-12-18) fails every image fetch through a member address with an x509 error in this
+# lab; 7.7 is the last version that passed. Unpin once that is understood.
+INCUS_PIN=${INCUS_PIN:-1:7.7-*}
 eps="${ip[${members[0]}]}:2379,${ip[${members[1]}]}:2379,${ip[${members[2]}]}:2379"
 arch=$(uname -m); case $arch in x86_64) goarch=amd64 ;; aarch64) goarch=arm64 ;; *) echo "unsupported arch $arch" >&2; exit 1 ;; esac
 t0=$SECONDS
@@ -89,7 +92,7 @@ setup_member() {
     mkdir -p /etc/apt/keyrings && curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
     . /etc/os-release
     printf 'Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/stable\nSuites: %s\nComponents: main\nArchitectures: $goarch\nSigned-By: /etc/apt/keyrings/zabbly.asc\n' \"\$VERSION_CODENAME\" >/etc/apt/sources.list.d/zabbly-incus-stable.sources
-    apt-get -qq update && apt-get -qq install -y incus >/dev/null
+    apt-get -qq update && apt-get -qq install -y 'incus=$INCUS_PIN' 'incus-client=$INCUS_PIN' >/dev/null
     curl -fsSL https://github.com/etcd-io/etcd/releases/download/$ETCD_VERSION/etcd-$ETCD_VERSION-linux-$goarch.tar.gz | tar -xz -C /usr/local/bin --strip-components=1 etcd-$ETCD_VERSION-linux-$goarch/etcd etcd-$ETCD_VERSION-linux-$goarch/etcdctl
     v=${INCUS_COMPOSE_VERSION#v}
     curl -fsSL https://github.com/lxc/incus-compose/releases/download/$INCUS_COMPOSE_VERSION/incus-compose_\${v}_linux_$goarch.tar.gz | tar -xz -C /usr/local/bin incus-compose"
@@ -160,18 +163,6 @@ cluster:
 EOF
 done
 on "$first" "incus cluster list -f csv -c n,s"
-
-# Incus 7.8 verifies a member's address against the cluster certificate when it
-# fetches an image through it, and the one a fresh member makes names only
-# 127.0.0.1 and ::1: every start fails with an x509 error.
-log "Incus cluster certificate (names the member addresses)"
-sans=$(for m in "${members[@]}"; do printf 'IP:%s,' "${ip[$m]}"; done)
-on "$first" "cd /tmp && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 7 \
-  -subj /CN=pagurus-lab -addext subjectAltName=${sans}IP:127.0.0.1 -keyout cluster.key -out cluster.crt 2>/dev/null \
-  && incus cluster update-certificate cluster.crt cluster.key"
-# The daemon hands the old certificate to image fetches until it restarts.
-for m in "${members[@]}"; do on "$m" "systemctl restart incus"; done
-retry 60 on "$first" "[ \$(incus cluster list -f csv -c s | grep -c ONLINE) = ${#members[@]} ]"
 
 log "pagurus: whoami on $LAB-1..3"
 cfg=$(jq --argjson m "$(printf '%s\n' "${members[@]}" | jq -R . | jq -s .)" \

@@ -26,7 +26,7 @@ jobs:
           sudo mkdir -p /etc/apt/keyrings
           sudo curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
           printf 'Enabled: yes\nTypes: deb\nURIs: https://pkgs.zabbly.com/incus/stable\nSuites: noble\nComponents: main\nArchitectures: amd64\nSigned-By: /etc/apt/keyrings/zabbly.asc\n' | sudo tee /etc/apt/sources.list.d/zabbly-incus-stable.sources
-          sudo apt-get -qq update && sudo apt-get -qq install -y incus
+          sudo apt-get -qq update && sudo apt-get -qq install -y 'incus=1:7.7-*' 'incus-client=1:7.7-*'
           sudo incus admin init --minimal
           sudo usermod -aG incus-admin "$USER"
           # `sudo incus` above may leave the runner's ~/.config/incus owned by root

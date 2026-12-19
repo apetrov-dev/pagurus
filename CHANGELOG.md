@@ -12,9 +12,8 @@ A leader whose VM was suspended and resumed no longer runs its old copy next to 
   copy was frozen 36–284 ms after resume in 12 of 12 suspends, with no certain overlap. Design § Suspend.
   Known: Incus thaws a frozen container before stopping it, so the copy can run again for ~0.25 s until the
   stop completes; and a short suspend can still end the term when no renewal has succeeded for TTL/2.
-- Test tooling: the lab gives its Incus cluster a certificate that names the member addresses. Incus 7.8
-  (2026-12-18) rejects the default one when it fetches an image through a member's address, so no workload
-  could start in a new lab.
+- Test tooling: the lab installs Incus 7.7. With Incus 7.8 (2026-12-18) every image fetch through a member
+  address fails with an x509 error, so no workload could start in a new lab; not yet understood.
 
 ## v0.2.3
 
